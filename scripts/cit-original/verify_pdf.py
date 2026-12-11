@@ -17,6 +17,11 @@ with fitz.open(source) as old_doc, fitz.open(target) as new_doc:
         assert before.get_text() == after.get_text(), f"Other page {page_index + 1} changed text"
         assert abs(before.rect.width - after.rect.width) < 0.1
         assert abs(before.rect.height - after.rect.height) < 0.1
+        original_images = before.get_image_info(hashes=True)
+        saved_images = after.get_image_info(hashes=True)
+        assert [(i["width"], i["height"], i["digest"]) for i in original_images] == [
+            (i["width"], i["height"], i["digest"]) for i in saved_images
+        ], f"Other page {page_index + 1} changed images"
     old, new = old_doc[0], new_doc[0]
     original = old.get_text()
     rewritten = new.get_text()

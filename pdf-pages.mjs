@@ -1,4 +1,7 @@
-import {parsePageRange,movePageIds,cloneManifest,rotateDegrees,containsSignature,splitAtIndices,assemblePages} from './pdf-pages-core.mjs?v=20261019-pages2';
+import {
+ parsePageRange,movePageIds,cloneManifest,rotateDegrees,containsSignature,splitAtIndices,assemblePages,
+ LIGHT_PREVIEW_BYTES,MAX_MANAGED_PAGES,MAX_SOURCE_FILES,MAX_SPLIT_PARTS,pageWorkspaceBudget
+} from './pdf-pages-core.mjs?v=20261211-page-memory1';
 
 const el=id=>document.getElementById(id);
 const PDFLib=window.PDFLib;
@@ -11,7 +14,9 @@ let selected=new Set(),cuts=new Set(),busy=false,revision=0,appliedRevision=-1;
 let prepared=null,preparedUrl=null,thumbObserver=null,thumbJobs=[],activeThumbs=0,thumbEpoch=0;
 let latestDownloadUrl=null;
 const thumbCache=new Map();
-let previewEpoch=0,dragIds=[];
+let previewEpoch=0,dragIds=[],previewRender=null,disposed=false,previewGeneration=0;
+let lightPreview=true,previewWorker=null;
+const byteBudget=pageWorkspaceBudget(navigator.deviceMemory,matchMedia('(pointer: coarse)').matches);
 const MAX_THUMB_PARALLEL=2;
 const MAX_THUMB_CACHE=90;
 const message=(s,error=false)=>{el('status').textContent=s;el('status').style.color=error?'#be3535':''};
@@ -23,7 +28,7 @@ function clearDownload(){
 }
 function download(bytes,name,type='application/pdf'){
  clearDownload();
- latestDownloadUrl=URL.createObjectURL(new Blob([bytes],{type}));
+ latestDownloadUrl=URL.createObjectURL(bytes instanceof Blob?bytes:new Blob([bytes],{type}));
  // Do not trigger a synthetic click after asynchronous PDF assembly.
  // User interaction with this persistent anchor starts the download.
  const link=el('download-retry');
@@ -57,11 +62,11 @@ function snapshot(){
 function pushHistory(){
  const state=snapshot();
  history=history.slice(0,historyIndex+1);history.push(state);
- if(history.length>60)history.shift();
+ if(history.length>(lightPreview?60:12))history.shift();
  historyIndex=history.length-1;
 }
 function restore(index){
- if(index<0||index>=history.length)return;
+ if(busy||locked()||index<0||index>=history.length)return;
  historyIndex=index;
  const s=history[index];pages=cloneManifest(s.pages);selected=new Set(s.selected);
  cuts=new Set(s.cuts);focusId=s.focusId;touch();render();
@@ -70,9 +75,15 @@ function mutate(run){
  if(busy||locked())return;
  const old=JSON.stringify(snapshot());
  run();
- selected=new Set([...selected].filter(id=>pages.some(p=>p.id===id)));
- cuts=new Set([...cuts].filter(id=>pages.some(p=>p.id===id)));
- if(focusId&&!pages.some(p=>p.id===focusId))focusId=pages[0]?.id||null;
+ const ids=new Set(pages.map(page=>page.id));
+ selected=new Set([...selected].filter(id=>ids.has(id)));
+ cuts=new Set([...cuts].filter(id=>ids.has(id)));
+ if(focusId&&!ids.has(focusId))focusId=pages[0]?.id||null;
+ if(pages.length>MAX_MANAGED_PAGES){
+  const saved=JSON.parse(old);pages=saved.pages;selected=new Set(saved.selected);
+  cuts=new Set(saved.cuts);focusId=saved.focusId;
+  return message('Tối đa '+MAX_MANAGED_PAGES+' trang trong một lượt làm việc.',true);
+ }
  if(old===JSON.stringify(snapshot()))return;
  touch();pushHistory();render();
 }
@@ -113,38 +124,70 @@ function cachePut(key,src){
  thumbCache.set(key,src);
  if(thumbCache.size>MAX_THUMB_CACHE)thumbCache.delete(thumbCache.keys().next().value);
 }
+function stopPreviews(){
+ previewGeneration++;previewEpoch++;thumbEpoch++;
+ thumbJobs.length=0;thumbCache.clear();thumbObserver?.disconnect();
+ previewRender?.cancel();
+ const worker=previewWorker;
+ previewWorker=null;
+ const closing=[];
+ for(const source of sources){
+  if(source.loadingTask)closing.push(source.loadingTask.destroy().catch(()=>{}));
+  source.loadingTask=null;
+  source.previewDoc=null;
+ }
+ void Promise.all(closing).finally(()=>worker?.destroy());
+}
+function previewDocument(source){
+ if(!lightPreview||disposed)return Promise.reject(Error('Đã tạm dừng xem trước.'));
+ if(!source.previewDoc){
+  const generation=previewGeneration;
+  source.previewDoc=(async()=>{
+   const data=await source.file.arrayBuffer();
+   if(generation!==previewGeneration||disposed)throw Error('Đã tạm dừng xem trước.');
+   previewWorker??=new pdfjs.PDFWorker();
+   const task=pdfjs.getDocument({data,worker:previewWorker,maxImageSize:16000000});
+   source.loadingTask=task;
+   try{return await task.promise}
+   catch(error){await task.destroy().catch(()=>{});throw error}
+  })();
+ }
+ return source.previewDoc;
+}
 function scheduleThumb(img,item,epoch){
- if(!img.isConnected)return;
+ if(!lightPreview||disposed||!img.isConnected)return;
  const key=item.kind==='blank'?'blank':item.source+':'+item.index;
  if(thumbCache.has(key)){img.src=thumbCache.get(key);return}
  if(item.kind==='blank'){img.alt='Trang trắng';return}
  thumbJobs.push({img,item,epoch,key});drainThumbs();
 }
 async function drainThumbs(){
- while(activeThumbs<MAX_THUMB_PARALLEL&&thumbJobs.length){
+ while(lightPreview&&!disposed&&activeThumbs<MAX_THUMB_PARALLEL&&thumbJobs.length){
   const task=thumbJobs.shift();
   if(task.epoch!==thumbEpoch||!task.img.isConnected)continue;
   activeThumbs++;
   (async()=>{
-   let page=null;
+   let page=null,canvas=null;
    try{
     const source=sources[task.item.source];if(!source)return;
-    page=await source.doc.getPage(task.item.index+1);
+    page=await (await previewDocument(source)).getPage(task.item.index+1);
+    if(task.epoch!==thumbEpoch||!task.img.isConnected)return;
     const original=page.getViewport({scale:1});
     const scale=Math.min(160/original.width,204/original.height,0.5);
-    const viewport=page.getViewport({scale:Math.max(.03,scale)});
-    const canvas=document.createElement('canvas');
+    const viewport=page.getViewport({scale});
+    canvas=document.createElement('canvas');
     canvas.width=Math.max(1,Math.round(viewport.width));canvas.height=Math.max(1,Math.round(viewport.height));
     const context=canvas.getContext('2d',{alpha:false});
     await page.render({canvasContext:context,viewport}).promise;
     if(task.epoch!==thumbEpoch||!task.img.isConnected)return;
     const url=canvas.toDataURL('image/jpeg',.72);cachePut(task.key,url);
     task.img.src=url;
-    canvas.width=1;canvas.height=1;
    }catch(e){
     if(task.epoch===thumbEpoch&&task.img.isConnected)task.img.alt='Không dựng được ảnh trang';
-    console.warn('[PDF EDITOR] Thumbnail unavailable',e);
-   }finally{page?.cleanup?.()}
+   }finally{
+    page?.cleanup?.();
+    if(canvas)canvas.width=canvas.height=1;
+   }
   })().finally(()=>{activeThumbs--;drainThumbs()});
  }
 }
@@ -153,7 +196,7 @@ function render(){
  thumbObserver?.disconnect();
  const grid=el('grid');const fragment=document.createDocumentFragment();
  const epoch=thumbEpoch;
- thumbObserver='IntersectionObserver' in window?new IntersectionObserver(entries=>{
+ thumbObserver=lightPreview&&'IntersectionObserver' in window?new IntersectionObserver(entries=>{
   for(const entry of entries)if(entry.isIntersecting){
    const img=entry.target;thumbObserver.unobserve(img);
    const item=pages.find(p=>p.id===img.dataset.pageId);
@@ -176,7 +219,8 @@ function render(){
   const img=new Image();img.loading='lazy';img.alt='Ảnh thu nhỏ trang '+(index+1);
   img.dataset.pageId=page.id;
   if(page.kind==='blank'){const note=document.createElement('span');note.className='pm-thumb-placeholder';note.textContent='Trang trắng';thumb.append(note)}
-  else {thumb.append(img);thumbObserver?thumbObserver.observe(img):scheduleThumb(img,page,epoch)}
+  else if(lightPreview){thumb.append(img);thumbObserver?thumbObserver.observe(img):scheduleThumb(img,page,epoch)}
+  else{const note=document.createElement('span');note.className='pm-thumb-placeholder';note.textContent='Trang '+(index+1);thumb.append(note)}
   card.append(thumb);
   const info=document.createElement('div');info.className='pm-card-label';
   const number=document.createElement('span');number.textContent='Trang '+(index+1);
@@ -239,24 +283,43 @@ function selectCard(id,event={}){
 }
 async function previewFocused(){
  const version=++previewEpoch, page=focus(),canvas=el('preview-canvas');
+ const previous=previewRender;
+ if(previous){
+  previous.cancel();
+  await previous.promise.catch(()=>{});
+  if(version!==previewEpoch||disposed)return;
+ }
  canvas.style.display='none';el('preview-empty').hidden=false;
  if(!page){el('preview-info').textContent='—';return}
  const idx=pages.indexOf(page);
  el('preview-info').textContent='Trang '+(idx+1)+' / '+pages.length+
    (page.kind==='blank'?' · Trống':' · '+sources[page.source]?.name);
  if(page.kind==='blank'){el('preview-empty').textContent='Trang trắng';return}
+ if(!lightPreview){
+  canvas.width=canvas.height=1;
+  el('preview-empty').textContent='Đã tắt xem trước để giảm bộ nhớ. Có thể chọn, sắp xếp và xuất trang.';
+  return;
+ }
+ let pdf=null,task=null;
  try{
-  const pdf=await sources[page.source].doc.getPage(page.index+1);
-  if(version!==previewEpoch)return;
-  const base=pdf.getViewport({scale:1,rotation:(pdf.rotate||0)+(page.rotation||0)});
-  const w=el('preview-scroll').clientWidth-40,h=el('preview-scroll').clientHeight-40;
-  const scale=Math.min(Math.max(0.1,w/base.width),Math.max(.1,h/base.height),1.7);
-  const viewport=pdf.getViewport({scale,rotation:(pdf.rotate||0)+(page.rotation||0)});
-  canvas.width=Math.round(viewport.width);canvas.height=Math.round(viewport.height);
-  await pdf.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport}).promise;
+  pdf=await (await previewDocument(sources[page.source])).getPage(page.index+1);
+  if(version!==previewEpoch||disposed)return;
+  const rotation=(pdf.rotate||0)+(page.rotation||0);
+  const base=pdf.getViewport({scale:1,rotation});
+  const w=Math.min(2048,Math.max(1,el('preview-scroll').clientWidth-40));
+  const h=Math.min(2048,Math.max(1,el('preview-scroll').clientHeight-40));
+  const viewport=pdf.getViewport({scale:Math.min(w/base.width,h/base.height,1.7),rotation});
+  canvas.width=Math.max(1,Math.floor(viewport.width));
+  canvas.height=Math.max(1,Math.floor(viewport.height));
+  task=pdf.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport});
+  previewRender=task;
+  await task.promise;
   if(version===previewEpoch){el('preview-empty').hidden=true;canvas.style.display='block'}
-  pdf.cleanup?.();
  }catch(e){if(version===previewEpoch)el('preview-empty').textContent='Không thể dựng trang: '+e.message}
+ finally{
+  if(previewRender===task)previewRender=null;
+  pdf?.cleanup?.();
+ }
  updateControls();
 }
 function removeIds(ids){
@@ -267,21 +330,39 @@ function removeIds(ids){
 async function loadFiles(files){
  const picked=[...files].filter(f=>f.name.toLowerCase().endsWith('.pdf')||f.type==='application/pdf');
  if(!picked.length)return message('Vui lòng chọn tệp PDF hợp lệ.',true);
- if(busy)return;
+ if(busy||disposed)return;
+ const inputSize=sources.reduce((sum,source)=>sum+source.file.size,0)+picked.reduce((sum,file)=>sum+file.size,0);
+ if(inputSize>byteBudget)return message('Tổng dung lượng PDF vượt '+byteBudget/1048576+
+  ' MiB cho một lượt. Hãy chọn ít tệp hơn hoặc xử lý theo nhóm trang nhỏ hơn.',true);
+ if(sources.length+picked.length>MAX_SOURCE_FILES)return message('Tối đa '+MAX_SOURCE_FILES+' tệp trong một lượt.',true);
  setBusy(true,'Đang mở PDF và tạo danh sách trang…');
  const fresh=[];
+ let incomingPages=0;
  try{
   for(const file of picked){
    const bytes=new Uint8Array(await file.arrayBuffer());
-   const pdfTask=pdfjs.getDocument({data:bytes.slice()});
-   const doc=await pdfTask.promise;
-   let locked=false,reason='';
+   let locked=false,pageCount;
    try{
-    const writer=await PDFLib.PDFDocument.load(bytes.slice(),{updateMetadata:false});
+    const writer=await PDFLib.PDFDocument.load(bytes,{updateMetadata:false});
     locked=containsSignature(bytes,writer,PDFLib);
-    if(locked)reason='PDF đã có chữ ký số';
-   }catch(e){locked=true;reason='PDF mã hóa hoặc không hỗ trợ ghi: '+(e.message||String(e))}
-   fresh.push({name:file.name,bytes,pageCount:doc.numPages,doc,locked,reason});
+    pageCount=writer.getPageCount();
+   }catch{
+    // Keep read-only viewing of PDFs understood by PDF.js alone.
+    const task=pdfjs.getDocument({data:bytes,maxImageSize:16000000});
+    task.onPassword=()=>{void task.destroy().catch(()=>{})};
+    try{pageCount=(await task.promise).numPages;locked=true}
+    finally{await task.destroy().catch(()=>{})}
+   }
+   if(disposed)return;
+   if(!pageCount)throw Error('PDF không có trang.');
+   incomingPages+=pageCount;
+   if(pages.length+incomingPages>MAX_MANAGED_PAGES)
+    throw Error('Tối đa '+MAX_MANAGED_PAGES+' trang trong một lượt làm việc.');
+   fresh.push({file,name:file.name,pageCount,locked});
+  }
+  if(lightPreview&&(inputSize>=LIGHT_PREVIEW_BYTES||pages.length+incomingPages>200)){
+   lightPreview=false;
+   stopPreviews();
   }
   const start=sources.length;
   const added=[];
@@ -295,7 +376,6 @@ async function loadFiles(files){
   message(locked()?'Tài liệu có chữ ký số hoặc không thể ghi: chỉ xem và tải bản gốc.':
     'Đã mở '+fresh.length+' tệp · '+added.length+' trang. Kéo thả trang hoặc dùng thanh công cụ.');
  }catch(e){
-  for(const s of fresh){try{await s.doc.destroy()}catch{}}
   message('Không thể mở PDF: '+(e.message||String(e)),true);
  }finally{setBusy(false)}
 }
@@ -310,7 +390,7 @@ async function apply(){
  if(busy||locked()||!pages.length)return;
  setBusy(true,'Đang tạo PDF để kiểm tra…');
  try{
-  const bytes=await assemblePages(pages,sources,PDFLib);
+  const bytes=await assemblePages(pages,sources,PDFLib,byteBudget);
   revokePreview();prepared=bytes;appliedRevision=revision;
   preparedUrl=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
   el('result').hidden=false;
@@ -325,14 +405,15 @@ async function apply(){
 async function exportResult(){
  if(busy)return;
  if(isOriginalLocked()){
-  return download(sources[0].bytes,sources[0].name);
+  return download(sources[0].file,sources[0].name);
  }
  if(!pages.length||locked())return message('Chưa có PDF hợp lệ để xuất.',true);
+ clearDownload();
  if(!cuts.size){
   setBusy(true,'Đang xuất PDF theo các trang đã chỉnh sửa…');
   try{
    // Build from the current manifest; no stale apply/review snapshot.
-   const bytes=await assemblePages(pages,sources,PDFLib);
+   const bytes=appliedRevision===revision&&prepared?prepared:await assemblePages(pages,sources,PDFLib,byteBudget);
    download(bytes,fileName(sources[0]?.name)+'_organized.pdf');
    message('Đã tạo PDF kết quả. Nhấn “Tải kết quả” để lưu xuống máy.');
   }catch(e){message('Không thể xuất PDF: '+(e.message||String(e)),true)}
@@ -344,14 +425,17 @@ async function exportResult(){
  try{
   const points=pages.map((p,i)=>cuts.has(p.id)?i+1:-1).filter(n=>n>0&&n<pages.length);
   const parts=splitAtIndices(pages,points);
+  if(parts.length>MAX_SPLIT_PARTS)throw Error('Tối đa '+MAX_SPLIT_PARTS+' phần trong một ZIP.');
   const archive=new window.JSZip();
+  let remaining=byteBudget;
   for(let i=0;i<parts.length;i++){
-   const bytes=await assemblePages(parts[i],sources,PDFLib);
+   const bytes=await assemblePages(parts[i],sources,PDFLib,remaining);
+   remaining-=bytes.byteLength;
    archive.file('phan_'+String(i+1).padStart(2,'0')+'.pdf',bytes);
    el('progress').value=Math.round((i+1)/parts.length*95);
   }
-  const blob=await archive.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:4}});
-  download(await blob.arrayBuffer(),fileName(sources[0]?.name)+'_split.zip','application/zip');
+  const blob=await archive.generateAsync({type:'blob',compression:'STORE',streamFiles:true});
+  download(blob,fileName(sources[0]?.name)+'_split.zip','application/zip');
   message('Đã tạo ZIP gồm '+parts.length+' tệp PDF. Nhấn “Tải kết quả” để lưu.');
  }catch(e){message('Không thể tách PDF: '+e.message,true)}finally{setBusy(false)}
 }
@@ -359,14 +443,14 @@ async function extractSelected(){
  if(!selected.size||busy||locked())return;
  setBusy(true,'Đang trích xuất trang đã chọn…');
  try{
-  const result=await assemblePages(activePages(),sources,PDFLib);
+  const result=await assemblePages(activePages(),sources,PDFLib,byteBudget);
   download(result,fileName(sources[0]?.name)+'_selected.pdf');
   message('Đã tạo tệp trích xuất '+selected.size+' trang. Nhấn “Tải kết quả” để lưu.');
  }catch(e){message('Không thể trích xuất: '+e.message,true)}finally{setBusy(false)}
 }
 function bind(id,fn){el(id).addEventListener('click',fn)}
 bind('open',()=>el('files').click());bind('add',()=>el('files').click());
-el('files').addEventListener('change',e=>{clearDownload();void loadFiles(e.target.files);e.target.value=''});
+el('files').addEventListener('change',e=>{void loadFiles(e.target.files);e.target.value=''});
 for(const id of ['scroll','empty']){
  const zone=el(id);
  zone.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();zone.classList.add('dragging-over')}});
@@ -433,8 +517,6 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Delete'&&selected.size)removeIds([...selected]);
 });
 window.addEventListener('pagehide',()=>{
- thumbObserver?.disconnect();if(preparedUrl)URL.revokeObjectURL(preparedUrl);
- clearDownload();
- for(const source of sources)source.doc?.destroy?.();
+ disposed=true;stopPreviews();revokePreview();clearDownload();
 });
 updateMeta();

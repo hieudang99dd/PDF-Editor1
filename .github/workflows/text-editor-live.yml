@@ -3,20 +3,27 @@ on:
   push:
     branches: [master]
     paths:
-      - 'text-editor.html'
-      - 'text-editor.css'
-      - 'text-editor-shell.js'
+      - 'studio/**'
+      - 'scripts/cit-original/**'
       - 'organizer.js'
-      - 'pdf-batch-text.js'
       - 'pdf-native-*.mjs'
-      - 'tests/text-editor-live.cjs'
+      - 'tests/studio-text-sync-browser.cjs'
+      - '.github/workflows/text-editor-live.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'studio/**'
+      - 'scripts/cit-original/**'
+      - 'organizer.js'
+      - 'pdf-native-*.mjs'
+      - 'tests/studio-text-sync-browser.cjs'
       - '.github/workflows/text-editor-live.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   chromium:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -28,11 +35,18 @@ jobs:
           npm install --no-save playwright@1.57.0
           npx playwright install --with-deps chromium
       - name: Exercise real browser PDF edit and download
-        run: node tests/text-editor-live.cjs
+        run: |
+          node tests/studio-text-sync-browser.cjs
+          node tests/studio-text-sync-browser.cjs --large
+      - name: Independently read native output
+        run: |
+          python3 -m pip install 'pymupdf>=1.24,<2'
+          python3 scripts/cit-original/verify_pdf.py test-results/cit-original/source.pdf test-results/cit-original/cit-edited.pdf
+          python3 scripts/cit-original/verify_pdf.py test-results/cit-large/source.pdf test-results/cit-large/cit-edited.pdf
       - name: Upload QA screenshot and PDF artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cit-text-editor-browser
-          path: test-results/text-editor/
+          path: test-results/cit-original/
           if-no-files-found: ignore

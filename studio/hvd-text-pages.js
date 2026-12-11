@@ -14,6 +14,8 @@
   const scheduled = new Set();
   const buttons = [];
   let failedCount = 0;
+  let thumbnailsEnabled = true;
+  const MAX_LISTED_PAGES = 1000;
 
   const isOpened = () => root && !root.hidden;
   const pageCount = () => Number(api()?.getPageCount?.() || 0);
@@ -59,6 +61,10 @@
       }
       jump.value = String(index + 1);
       label.textContent = 'Trang ' + (index + 1) + ' / ' + total;
+      const notices = [];
+      if (!thumbnailsEnabled) notices.push('Đã tắt ảnh thu nhỏ để giảm bộ nhớ');
+      if (count > MAX_LISTED_PAGES) notices.push('Dùng ô Tới trang để mở trang sau ' + MAX_LISTED_PAGES);
+      label.title = notices.join('. ');
       if (isOpened()) scrollToActive();
     }
   }
@@ -95,6 +101,7 @@
     b.title = 'Chuyển tới trang ' + (index + 1);
     b.setAttribute('aria-label', 'Mở trang ' + (index + 1));
     const preview = document.createElement('div');
+    preview.hidden = !thumbnailsEnabled;
     preview.className = 'hvd-thumb-preview';
     const spinner = document.createElement('span');
     spinner.className = 'hvd-thumb-placeholder';
@@ -118,7 +125,7 @@
 
   function rebuild(total) {
     clearQueue();
-    count = Math.max(0, Math.min(20000, Math.floor(total)));
+    count = Math.max(0, Math.floor(total));
     active = -1;
     failedCount = 0;
     buttons.length = 0;
@@ -132,7 +139,7 @@
     jump.disabled = false;
     jump.max = String(count);
     const fragment = document.createDocumentFragment();
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < Math.min(count, MAX_LISTED_PAGES); i++) {
       const b = thumbButton(i);
       buttons.push(b);
       fragment.appendChild(b);
@@ -142,6 +149,7 @@
   }
 
   function observeAll() {
+    if (!thumbnailsEnabled) return;
     if (!isOpened() || !('IntersectionObserver' in window)) {
       if (isOpened() && buttons.length) scheduleThumb(active >= 0 ? active : 0);
       return;
@@ -174,7 +182,7 @@
       rendering++;
       render(job).finally(() => {
         rendering--;
-        scheduled.delete(job.index);
+        if (job.generation === generation) scheduled.delete(job.index);
         drain();
       });
     }
@@ -208,7 +216,8 @@
     }
   }
 
-  function onDocOpen() {
+  function onDocOpen(event) {
+    thumbnailsEnabled = !event.detail?.large && (event.detail?.count ?? 0) <= 200;
     syncNativePage(true);
     // The source PDF might have the same count as the previous document.
     // Rebuild is forced so stale thumbnails never carry across documents.
@@ -286,6 +295,7 @@
     toggle.addEventListener('click',()=>setOpen(!isOpened()));
     window.addEventListener('hvd:pagechange',()=>syncNativePage());
     window.addEventListener('hvd:document-open',onDocOpen);
+    window.addEventListener('hvd:document-opening', () => rebuild(0));
     window.addEventListener('beforeunload',()=>clearQueue(),{once:true});
     setOpen(window.innerWidth >= 930);
     syncNativePage();

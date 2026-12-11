@@ -270,3 +270,7 @@ Với mỗi file đầu ra: mở bằng **Chrome PDF viewer** và **một trình
 - [x] Ký tay Signature Pad, nhập tên Việt, ảnh PNG/JPEG/WebP, cắt alpha và tùy chọn trong nền trắng; chọn vị trí, kích thước, nhiều trang và Apply/Export riêng.
 - [x] Tích hợp @signpdf/node-forge cho chứng thư RSA P12/PFX/PEM; kiểm tra khóa/hạn/KeyUsage, Worker cùng origin và metadata Việt.
 - [x] Kiểm chứng chữ ký bằng OpenSSL và phát hiện sửa dữ liệu; CropBox/Rotate 0/90/180/270; ghi rõ giới hạn CA/TSA/LTV, Token/remote và ký nối tiếp tại `docs/SIGNATURES.md`.
+
+
+### [x] R20261211. Toàn vẹn chỉnh sửa native và kiểm thử tác vụ hiện hành
+> Xong 2026-12-11: Giữ run lân cận khi xóa từng phần; xóa paragraph rỗng có Undo/Redo; so sánh runs streaming và cỡ chữ lẻ; bảo vệ IME/draft, commit trước xuất và snapshot revision; dọn lỗi truyền Worker. Kiểm chứng 272/272 Node, Chromium và PyMuPDF. Chi tiết và giới hạn tại IMPLEMENTATION_PROGRESS.md; chưa coi PR là triển khai Pages.

@@ -1,5 +1,28 @@
 # PDF HDV — Integration Progress
 
+## 2026-12-11: Giảm bộ nhớ khi sửa PDF lớn trong Studio
+
+- Từ 24 MiB, Studio mở bằng PDFium, bỏ bước kiểm tra mật khẩu phụ qua PDF.js và tắt ảnh thu nhỏ. Điều hướng trang vẫn hoạt động. Khi thay tệp, giải phóng tài liệu và ảnh đệm cũ trước khi đọc tệp mới.
+- Giới hạn canvas trang ở 4 triệu pixel trong chế độ tệp lớn. Giảm lịch sử native xuống 8 thao tác và bỏ bản sao PDF toàn phần cũ trước khi tạo bản kế tiếp. Giới hạn này ảnh hưởng tới phần xem và lịch sử, còn định dạng trang PDF đầu ra giữ nguyên.
+- Chặn tệp trước khi đọc khi vượt 96 MiB trên desktop, 64 MiB trên thiết bị cảm ứng hoặc 48 MiB nếu trình duyệt báo tối đa 2 GiB RAM. Người dùng có thể tách PDF theo khoảng trang, sau đó mở phần cần sửa. Đây là mức vận hành thận trọng vì mức sử dụng bộ nhớ còn phụ thuộc nội dung tệp và thiết bị.
+- Kiểm thử Chromium với PDF 31 MiB có trang A0 và ảnh 3300 × 3300 pixel, từ mở/chuyển trang/phóng to đến sửa chữ và xuất. PyMuPDF đọc lại chữ, hình học và ảnh các trang khác. Tệp 97 MiB bị từ chối trước khi đọc, kể cả khi đã có tài liệu mở.
+
+## 2026-12-11: Sửa tính toàn vẹn tác vụ chỉnh sửa PDF
+
+- Engine dự phòng: xóa một run trong đoạn nhiều kiểu chữ giữ nguyên các run còn lại; đã đọc lại PDF bằng PDF.js để kiểm chứng.
+- Studio: xóa hết nội dung thực sự xóa paragraph native; Undo/Redo phục hồi được sau cả lần xuất PDF. Không thay bằng nền trắng hay ảnh raster.
+- Đối chiếu runs dùng hai con trỏ, O(n) thời gian và O(1) bộ nhớ phụ thay vì dựng object cho từng ký tự. Phân biệt thay đổi cỡ chữ lẻ, giữ dung sai 0.001 pt; inspector hiển thị tới ba chữ số thập phân. Chặn cỡ chữ không hữu hạn hoặc ngoài 1–400 pt.
+- Giữ draft khi đang nhập IME, chặn Enter kết thúc dấu thành xuống dòng và chặn chuyển trang/chọn đoạn mới nếu native commit bị từ chối.
+- Bridge chặn xuất lặp trong khi commit chưa hoàn tất kể cả khi DOM editor đã được gỡ; font chờ tối đa 15 giây, lỗi giữ draft để thử lại.
+- Xuất ở organizer lấy snapshot revision sau khi draft đã áp dụng; thay đổi thứ tự/góc xoay trong lúc đọc nguồn không làm lẫn trạng thái PDF đầu ra.
+- Worker dọn pending/timer khi postMessage ném lỗi; xử lý messageerror để không chờ treo. Cập nhật cache key client/worker/native cùng nhau.
+- Thay bộ test picker/folder cũ bằng kiểm thử hợp đồng tải qua link hiện tại; bổ sung kiểm thử PDF thật và chạy toàn suite trên PR. Browser workflow chạy đúng Studio hiện hành và đọc lại bằng PyMuPDF.
+- Build từ CIT commit ghim `3c9c138d980a417de7439f383f37882a1d730ab6`, sửa nguồn rồi Vite build; không sửa chunk minified thủ công, không nâng WASM thiếu kiểm chứng.
+- GitHub PR kiểm tra Node đạt; browser jobs ban đầu bị lỗi cài đặt do ubuntu-latest đã chuyển sang 26.04, không được Playwright 1.57 hỗ trợ. Ghim ba workflow Studio/UX/source-build về Ubuntu 24.04 để môi trường tái lập được.
+- Kiểm chứng tại workspace: **272/272 Node tests**, không bỏ qua khi checkout nguồn upstream có mặt; TypeScript `tsc --noEmit`; 3 Python branding tests; kiểm tra đường dẫn và cú pháp; Chromium mở 4 trang, nhập/sửa chữ, IME Enter/chuyển trang, cỡ 13.2 pt, xóa/Undo/Redo và xuất PDF; PyMuPDF xác nhận chữ cũ bị thay và các trang khác giữ nguyên nội dung/kích thước.
+- Giới hạn: chưa kiểm chứng PDF thực của người dùng, mọi font Type3/subset, mọi PDF CAD/A0/A1, PDF/A/PDF/UA hoặc tài liệu ký số. Native editing không phải redaction bảo mật; không tuyên bố rollback WASM tuyệt đối khi engine đã ghi dở rồi ném lỗi. Chưa xác nhận triển khai Pages; bản sửa được đề nghị qua PR.
+
+
 ## 2026-10-15: CIT-PDF 1.0.0 → PDF HDV
 
 Nguồn: Cuongyd196/cit-pdf, tag 1.0.0, commit 3c9c138d980a417de7439f383f37882a1d730ab6. Repo đích: hieudang99dd/PDF-Editor-Hdv, nhánh master.

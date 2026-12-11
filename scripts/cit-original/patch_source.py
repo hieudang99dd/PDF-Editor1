@@ -9,6 +9,7 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
+import textwrap
 
 UPSTREAM_COMMIT = "3c9c138d980a417de7439f383f37882a1d730ab6"
 APP_BLOB = "e1d32d2c9c7f596f281e330e1583e8094efaa007"
@@ -22,6 +23,58 @@ def replace_once(source: str, old: str, new: str, label: str) -> str:
 
 
 def patch_app(source: str) -> str:
+    source = replace_once(source,
+        "function openEditor(spec, caret) {\n  endEdit(true);",
+        "function openEditor(spec, caret) {\n  if (endEdit(true)?.ok === false) return;",
+        "preserve rejected draft when selecting another paragraph")
+    source = replace_once(source,
+        "  if (i < 0 || i >= eng.pageCount) return;\n  endEdit(true);\n  eng.generateContent();",
+        "  if (i < 0 || i >= eng.pageCount) return;\n  if (endEdit(true)?.ok === false) return false;\n  eng.generateContent();",
+        "block all page navigation on rejected draft")
+    source = replace_once(source,
+        "  $('fSize').value = (r.size || 12).toFixed(0);",
+        "  $('fSize').value = String(Number((r.size || 12).toFixed(3)));",
+        "show fractional font sizes without rounding to integer")
+    source = replace_once(source,
+        """  $('fSize').addEventListener('change', (e) =>
+    styleTargetRuns((s) => {
+      s.size = parseFloat(e.target.value);
+    })
+  );""",
+        """  $('fSize').addEventListener('change', (e) => {
+    const size = Number(e.target.value);
+    if (!Number.isFinite(size) || size < 1 || size > 400) {
+      toast('Cỡ chữ phải từ 1 đến 400 pt');
+      syncInspector();
+      return;
+    }
+    styleTargetRuns(s => { s.size = size; });
+  });""",
+        "reject invalid font size before native mutation")
+    source = replace_once(source,
+        "  ed.addEventListener('keydown', (e) => {",
+        "  ed.addEventListener('keydown', (e) => {\n    if (e.isComposing || e.keyCode === 229 || state.editing?.composing) return;",
+        "IME confirmation key must not insert paragraph breaks or cancel editing")
+    start = source.index('function runsDiffer(a, b) {')
+    end = source.index('function cascadeParagraphGrowth(', start)
+    source = source[:start] + pathlib.Path(__file__).with_name('text_runs.js').read_text(encoding='utf-8') + '\n' + source[end:]
+    source = replace_once(source,
+        "  const e = state.editing;\n  if (!e) return;\n  state.editing = null;",
+        "  const e = state.editing;\n  if (!e) return;\n  if (commit && e.composing) return;\n  state.editing = null;",
+        "preserve IME draft until composition ends")
+    source = replace_once(source,
+        "      if (runs.length && runsDiffer(runs, e.para.runs)) {",
+        """      if (!runs.length) {
+        snapshotEdit('delete text', e.para);
+        if (!P().deleteParagraph(e.para.id)) throw new Error('Không xóa được đoạn chữ gốc');
+        state.paragraphs = state.paragraphs.filter(p => p.id !== e.para.id);
+        state.selection = null;
+        state.dirty = true;
+        refreshAfterMutation();
+        return;
+      }
+      if (runsDiffer(runs, e.para.runs)) {""",
+        "clearing an existing paragraph deletes native text")
     source = replace_once(
         source, "function endEdit(commit) {", "function endEditOriginal(commit) {",
         "endEdit original entrypoint"
@@ -98,6 +151,7 @@ function endEdit(commit) {
     engine.commitParagraph = oldCommit;
     engine.addParagraph = oldAdd;
   }
+  if (!failed && state.editing === editing) return { ok: false, message: 'Hãy hoàn tất nhập dấu trước khi áp dụng' };
   if (!failed) return { ok: true, changed: attempted };
   // Restore the local history stack if the native commit was rejected.
   // This is a UI/history recovery, not a promise of WASM-level atomic rollback.
@@ -353,6 +407,167 @@ export {
   engineReady,""",
         "stable API exposed by pinned source"
     )
+    source = """import { checkStudioFile, LARGE_PDF_BYTES } from './memory_policy.js';
+""" + source
+    source = replace_once(source,
+        """async function openFile(file, sourceUrl = null, knownBytes) {
+  endEdit(false);""",
+        """let openingPdf = false;
+async function openFile(file, sourceUrl = null, knownBytes) {
+  if (openingPdf || exportingPdf) return false;
+  checkStudioFile(file);
+  openingPdf = true;
+  try {
+    return await openFileNative(file, sourceUrl, knownBytes);
+  } catch (error) {
+    P().close();
+    P()._originalBytes = null;
+    P()._renderScratch = null;
+    P().pageCount = 0;
+    P().pageIndex = 0;
+    $('pageWrap').hidden = true;
+    $('inspector').hidden = true;
+    $('empty').hidden = false;
+    updateChrome();
+    throw error;
+  } finally { openingPdf = false; }
+}
+
+async function openFileNative(file, sourceUrl, knownBytes) {
+  window.dispatchEvent(new Event('hvd:document-opening'));
+  endEdit(false);
+  engineStepEnd();
+  state.undo = [];
+  state.redo = [];
+  state.paragraphs = [];
+  state.selection = null;
+  state.patternPageFor = null;
+  state.dirty = false;
+  const engine = P();
+  engine.close();
+  engine._originalBytes = null;
+  engine._normalizedBytes = null;
+  engine._splicePlans = [];
+  engine._renderScratch = null;
+  engine.pinnedPages?.clear();
+  engine.pageCount = 0;
+  engine.pageIndex = 0;
+  $('page').width = 1;
+  $('page').height = 1;
+  $('pageWrap').hidden = true;
+  $('inspector').hidden = true;
+  $('empty').hidden = false;
+  updateChrome();""",
+        "release the previous document before reading a replacement")
+    source = replace_once(source,
+        "  let bytes = knownBytes || new Uint8Array(await file.arrayBuffer());",
+        """  let bytes = knownBytes || new Uint8Array(await file.arrayBuffer());
+  P().studioLowMemory = bytes.length >= LARGE_PDF_BYTES;""",
+        "use the bounded raster mode on large files")
+    source = replace_once(source,
+        """      if (pw == null) return;
+    } else {
+      toast(e.message);
+      return;
+    }""",
+        """      if (pw == null) { P()._originalBytes = null; return false; }
+    } else {
+      throw e;
+    }""",
+        "report native open failure and password cancellation")
+    source = replace_once(source,
+        "            toast(e2.message);\n            return;",
+        "            throw e2;",
+        "report native password-path failures")
+    source = replace_once(source,
+        "    detail: { file, count: P().pageCount }\n  }));",
+        """    detail: { file, count: P().pageCount, large: P().studioLowMemory }
+  }));
+  return true;""",
+        "publish memory mode with successful open")
+    source = replace_once(source,
+        "if (state.patternPageFor === want) state.patternPage = v;",
+        "if (P()._originalBytes === bytes && state.patternPageFor === want) state.patternPage = v;",
+        "ignore stale pattern analysis from earlier documents")
+    source = replace_once(source,
+        "  if (state.patternPageFor !== P().pageIndex) {",
+        """  if (P().studioLowMemory) {
+    // Full-document parsing on each page change is expensive. Use the
+    // engine's conservative document-level pattern probe for snapshots.
+    state.patternPage = Boolean(P()._usesPattern);
+    return;
+  }
+  if (state.patternPageFor !== P().pageIndex) {""",
+        "avoid per-page full-file JS pattern parsing in large mode")
+    source = replace_once(source,
+        "  const es = state.editing;\n    if (!es || es.el !== wrap",  # anchored by the surrounding callback
+        "  const es = state.editing;\n    if (P().studioLowMemory || !es || es.el !== wrap",
+        "skip speculative extra native render in large mode")
+    source = replace_once(source,
+        "  const pxH = Math.round(fullH * scale);\n  let styleH",
+        """  const pxH = Math.round(fullH * scale);
+  if (pxW > 4096 || pxH > 4096 || pxW * pxH > 2000000) {
+    es.glassLines = null;
+    es.glassCanvas?.remove();
+    es.glassCanvas = null;
+    es.glass = false;
+    if (!es.pristine) es.el.classList.remove('pristine');
+    return;
+  }
+  let styleH""",
+        "avoid a large live-editor bitmap and use the editable HTML preview")
+    source = replace_once(source,
+        "  if (pw <= 0 || ph <= 0 || pw > 8192 || ph > 8192) return;",
+        "  if (pw <= 0 || ph <= 0 || pw > 4096 || ph > 4096 || pw * ph > 2000000) return;",
+        "cap atomic glyph preview crop")
+    source = replace_once(source,
+        "  if (state.undo.length > MAX_UNDO) state.undo.shift();",
+        "  if (state.undo.length > (P().studioLowMemory ? 8 : MAX_UNDO)) state.undo.shift();",
+        "limit pinned PDFium page history in large mode")
+    source = replace_once(source,
+        "function prewarmDocFonts() {\n  clearTimeout(fontPrewarmTimer);",
+        "function prewarmDocFonts() {\n  clearTimeout(fontPrewarmTimer);\n  if (P().studioLowMemory) return;",
+        "load embedded fonts on demand instead of prewarming large pages")
+    source = replace_once(source,
+        "  const bytes = P().save({ incremental: snapshotPrefersIncremental() });",
+        """  if (P().studioLowMemory) {
+    // Release older whole-document undo history before allocating the next
+    // serialized copy. Normal native text edits still use operation history.
+    const newestBytes = state.undo.findLastIndex(entry => entry.bytes && entry.bytes !== P()._originalBytes);
+    if (newestBytes >= 0) state.undo.splice(0, newestBytes + 1);
+    state.redo = [];
+    syncHistoryPins();
+  }
+  const bytes = P().save({ incremental: snapshotPrefersIncremental() });""",
+        "bound full-document history in large mode")
+    source = replace_once(source,
+        "async function saveFile() {\n  const applied",
+        """let exportingPdf = false;
+async function saveFile() {
+  if (exportingPdf || openingPdf || !P()?.doc) return;
+  exportingPdf = true;
+  try {
+    await saveFileNative();
+  } catch (error) {
+    toast('Không thể xuất PDF: ' + (error?.message || String(error)));
+  } finally {
+    exportingPdf = false;
+  }
+}
+
+async function saveFileNative() {
+  const applied""",
+        "serialize exports and surface errors without losing the open document")
+    source = replace_once(source,
+        """    if (e.target.files[0]) openFile(e.target.files[0]);""",
+        """    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) openFile(file).catch(error => toast(error.message));""",
+        "show preflight errors when replacing a file")
+    source = replace_once(source,
+        "    if (f) openFile(f);",
+        "    if (f) openFile(f).catch(error => toast(error.message));",
+        "show preflight errors for files dropped in the editor")
     for expected in ["hvdAutoReflow = false", "__HVD_CIT_TEXT_API",
                      "if (applied?.ok === false)", "function endEditOriginal(commit)"]:
         if expected not in source:
@@ -373,11 +588,71 @@ def main(upstream_root: pathlib.Path) -> None:
         raise SystemExit(f"Unsafe modified upstream app.js: {blob}")
     source = target.read_text(encoding="utf-8")
     target.write_text(patch_app(source), encoding="utf-8")
+    core = target.with_name("core.js")
+    core_source = core.read_text(encoding="utf-8")
+    core_source = "import { limitedRasterScale } from './memory_policy.js';\n" + core_source
+    start = core_source.index("    const s = Math.min(\n      scale,")
+    end = core_source.index("    let saved = null,", start)
+    core_source = core_source[:start] + """    const renderScale = limitedRasterScale(
+      this.pageWidth, this.pageHeight, scale,
+      this.studioLowMemory ? 4000000 : 8000000
+    );
+    const w = Math.max(1, Math.floor(this.pageWidth * renderScale));
+    const h = Math.max(1, Math.floor(this.pageHeight * renderScale));
+""" + core_source[end:]
+    core_source = replace_once(core_source,
+        """    let saved = null,
+      mp = 0;""",
+        """    const bmp = M._FPDFBitmap_CreateEx(w, h, 4, 0, 0);
+    if (!bmp) throw new Error('Không đủ bộ nhớ để dựng trang PDF.');
+    try {
+    let saved = null,
+      mp = 0;""",
+        "check bitmap allocation before hiding native objects")
+    core_source = replace_once(core_source,
+        "      mp = M._malloc(24);\n      saved = [];",
+        "      mp = M._malloc(24);\n      if (!mp) throw new Error('Không đủ bộ nhớ để dựng lớp chữ.');\n      saved = [];",
+        "guard matrix scratch allocation")
+    core_source = replace_once(core_source,
+        """    const FPDFBitmap_BGRA = 4;
+    const bmp = M._FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRA, 0, 0);
+    M._FPDFBitmap_FillRect""",
+        "    M._FPDFBitmap_FillRect",
+        "reuse validated bitmap")
+    restore_start = core_source.index("    if (saved) {", core_source.index("  renderPage(scale,"))
+    restore_end = core_source.index("    const buf = M._FPDFBitmap_GetBuffer(bmp);", restore_start)
+    restore_matrices = core_source[restore_start:restore_end]
+    core_source = core_source[:restore_start] + core_source[restore_end:]
+    core_source = core_source.replace("    try {\n    let saved = null,\n      mp = 0;",
+                                      "    let saved = null, mp = 0;\n    try {", 1)
+    core_source = replace_once(core_source,
+        """    M._FPDFBitmap_Destroy(bmp);
+    return { width: w, height: h, data: out };""",
+        """    return { width: w, height: h, data: out };
+    } finally {\n""" + textwrap.indent(restore_matrices, "  ") + """      M._FPDFBitmap_Destroy(bmp);
+    }""",
+        "free native bitmap on render failure")
+    core_source = replace_once(core_source,
+        "    const buf = M._malloc(bytes.length);\n    M.HEAPU8.set(bytes, buf);\n    let pw = 0;",
+        """    const buf = M._malloc(bytes.length);
+    if (!buf) throw new Error('Không đủ bộ nhớ để mở PDF.');
+    M.HEAPU8.set(bytes, buf);
+    let pw = 0;""",
+        "report source allocation failure")
+    body_start = core_source.index("    if (hideHandles && hideHandles.length)", core_source.index("  renderPage(scale,"))
+    body_end = core_source.index("    } finally {", body_start)
+    core_source = core_source[:body_start] + textwrap.indent(core_source[body_start:body_end], "  ") + core_source[body_end:]
+    core.write_text(core_source, encoding="utf-8")
+    core.with_name("memory_policy.js").write_bytes(
+        pathlib.Path(__file__).with_name("memory_policy.js").read_bytes()
+    )
+
     # CIT 1.0.0 itself has a TypeScript structural cast error: the JS
     # getDocDescription().fields inference is {} rather than Record<string,string>.
     # This is an explicit module-boundary assertion, not an algorithm rewrite.
     entry = upstream_root / "src/js/logic/edit-pdf-text-page.ts"
     entry_source = entry.read_text(encoding="utf-8")
+    entry_source = replace_once(entry_source, "openFile: (file: File) => Promise<void>;", "openFile: (file: File) => Promise<boolean>;", "native open result")
     entry_source = replace_once(
         entry_source,
         "appModule = (await import('../editcore/app.js')) as EditorAppModule;",
@@ -414,7 +689,7 @@ def main(upstream_root: pathlib.Path) -> None:
         entry_source,
         "import { batchDecryptIfNeeded } from '../utils/password-prompt.js';",
         """import { batchDecryptIfNeeded } from '../utils/password-prompt.js';
-import { getPDFDocument } from '../utils/helpers.js';""",
+import { getPDFDocument } from '../utils/helpers.js';\nimport { checkStudioFile, LARGE_PDF_BYTES } from '../editcore/memory_policy.js';""",
         "PDFjs read-only thumbnail dependency"
     )
     entry_source = replace_once(
@@ -450,7 +725,7 @@ async function hvdRenderPageThumbnail(index: number): Promise<string | null> {
   if (!hvdThumbnailDoc) {
     hvdThumbnailDoc = file.arrayBuffer().then(buffer => {
       if (version !== hvdThumbnailVersion) throw new Error('PDF has changed');
-      const task = getPDFDocument({data: buffer.slice(0)});
+      const task = getPDFDocument({data: buffer, maxImageSize: 16000000});
       hvdThumbnailTask = task;
       return task.promise as Promise<HvdThumbnailDocument>;
     }).catch(error => {
@@ -470,9 +745,13 @@ async function hvdRenderPageThumbnail(index: number): Promise<string | null> {
   canvas.height = Math.max(1,Math.round(viewport.height));
   const ctx = canvas.getContext('2d', {alpha:false});
   if (!ctx) return null;
-  await page.render({canvasContext:ctx,viewport}).promise;
-  page.cleanup?.();
-  return version === hvdThumbnailVersion ? canvas.toDataURL('image/jpeg',0.78) : null;
+  try {
+    await page.render({canvasContext:ctx,viewport}).promise;
+    return version === hvdThumbnailVersion ? canvas.toDataURL('image/jpeg',0.78) : null;
+  } finally {
+    page.cleanup?.();
+    canvas.width = canvas.height = 1;
+  }
 }
 if (typeof window !== 'undefined') {
   const hvd = window as Window & {
@@ -487,9 +766,10 @@ if (typeof window !== 'undefined') {
       const task = hvdThumbnailTask; hvdThumbnailTask = null;
       if (task) void task.destroy().catch(()=>{}); }
   };
+  window.addEventListener('hvd:document-opening', () => hvd.__HVD_PDF_THUMBNAILS?.clear());
   window.addEventListener('hvd:document-open', (event: Event) => {
-    const documentEvent = event as CustomEvent<{file:File}>;
-    if (documentEvent.detail?.file) hvdThumbnailSource(documentEvent.detail.file);
+    const detail = (event as CustomEvent<{file:File; large:boolean; count:number}>).detail;
+    if (detail?.file && !detail.large && detail.count <= 200) hvdThumbnailSource(detail.file);
   });
 }
 function buildMenu(anchor: HTMLElement, cls: string): HTMLDivElement {""",
@@ -517,10 +797,13 @@ async function launchEditor(file: File) {""",
     const decrypted = await batchDecryptIfNeeded([file]);""",
         """  launching = true;
   showLoader('Đang chuẩn bị tài liệu PDF...');
-  hvdOpenStage('Đang kiểm tra cấu trúc và mật khẩu PDF...');
+  hvdOpenStage('Đang kiểm tra kích thước PDF...');
   try {
+    checkStudioFile(file);
     hideLoader();
-    const decrypted = await batchDecryptIfNeeded([file]);""",
+    // PDFium handles password prompts itself. Avoid a second parser and file
+    // copy before native open on the memory-constrained path.
+    const decrypted = file.size >= LARGE_PDF_BYTES ? [file] : await batchDecryptIfNeeded([file]);""",
         "password preflight progress"
     )
     entry_source = replace_once(
@@ -552,7 +835,10 @@ async function launchEditor(file: File) {""",
       throw new Error('WASM engine failed to initialize');
     }
     hvdOpenStage('Đang phân tích font, đối tượng và dựng trang PDF...');
-    await appModule.openFile(decrypted[0]);
+    if (!(await appModule.openFile(decrypted[0]))) {
+      closeEditor();
+      return;
+    }
     hvdOpenStage('PDF đã mở thành công');""",
         "PDFium ready bounded and parse phase instrumented"
     )

@@ -6,7 +6,8 @@ const http=require('node:http');
 const PDFLib=require('../pdf-lib.min.js');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
-const out=path.join(root,'test-results','pages');
+const large=process.argv.includes('--large');
+const out=path.join(root,'test-results',large?'pages-large':'pages');
 fs.mkdirSync(out,{recursive:true});
 const types={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.pdf':'application/pdf'};
 const server=http.createServer((req,res)=>{
@@ -29,18 +30,95 @@ async function fixture(prefix,count){
  }
  return Buffer.from(await doc.save({useObjectStreams:false}));
 }
+async function verifyLarge(page,errors){
+ const MiB=1024*1024,side=3300;
+ const rgb=new Uint8Array(side*side*3);
+ let seed=0x12345678;
+ for(let i=0;i<rgb.length;i++){
+  seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;rgb[i]=seed;
+ }
+ const doc=await PDFLib.PDFDocument.create();
+ const image=doc.context.register(doc.context.stream(rgb,{
+  Type:'XObject',Subtype:'Image',Width:side,Height:side,ColorSpace:'DeviceRGB',BitsPerComponent:8
+ }));
+ for(let i=0;i<3;i++){
+  const p=doc.addPage([2384,3370]);
+  const name=p.node.newXObject('SharedImage',image);
+  p.pushOperators(PDFLib.pushGraphicsState(),PDFLib.translate(80,130),
+   PDFLib.scale(1200,1200),PDFLib.drawObject(name),PDFLib.popGraphicsState());
+  p.drawText('LARGE PLAN '+(i+1),{x:80,y:650,size:30});
+ }
+ const a=path.join(out,'Shared.pdf'),b=path.join(out,'Supplement.pdf');
+ fs.writeFileSync(a,await doc.save());
+ fs.writeFileSync(b,await fixture('SUPPLEMENT',1));
+ await page.locator('#files').setInputFiles([a,b]);
+ await page.waitForFunction(()=>document.querySelectorAll('#grid .pm-card').length===4);
+ assert.match(await page.locator('#preview-empty').innerText(),/Đã tắt xem trước/);
+ assert.equal(await page.locator('#grid img').count(),0);
+ const downloadResult=async name=>{
+  const pending=page.waitForEvent('download',{timeout:60000});
+  await page.locator('#export').click();
+  const link=page.locator('#download-retry:visible');
+  await link.waitFor({timeout:60000});
+  assert.match(await link.getAttribute('href'),/^blob:/);
+  await link.click();
+  const dest=path.join(out,name);
+  await(await pending).saveAs(dest);
+  return fs.readFileSync(dest);
+ };
+ const merged=await downloadResult('merged.pdf');
+ assert.ok(merged.length>=30*MiB&&merged.length<=34*MiB,'Shared 31 MiB image stored once');
+ const inspect=async(bytes,widths)=>{
+  const parsed=await PDFLib.PDFDocument.load(bytes);
+  assert.deepEqual(parsed.getPages().map(p=>p.getWidth()),widths);
+  const images=parsed.context.enumerateIndirectObjects().filter(([,obj])=>
+   obj instanceof PDFLib.PDFRawStream && obj.dict.get(PDFLib.PDFName.of('Subtype'))?.toString()==='/Image');
+  assert.equal(images.length,1);
+  assert.equal(images[0][1].getContentsSize(),rgb.length);
+ };
+ await inspect(merged,[2384,2384,2384,595]);
+ await page.locator('#grid .pm-card').first().click();
+ await page.locator('#toggle-split').click();
+ const zip=await downloadResult('split.zip');
+ assert.ok(zip.length>=60*MiB&&zip.length<=68*MiB,'ZIP retains both independent copies');
+ const archive=await require('../jszip.min.js').loadAsync(zip,{checkCRC32:true});
+ await inspect(await archive.file('phan_01.pdf').async('uint8array'),[2384]);
+ await inspect(await archive.file('phan_02.pdf').async('uint8array'),[2384,2384,595]);
+
+ await page.evaluate(()=>{
+  const original=Blob.prototype.arrayBuffer;
+  Blob.prototype.arrayBuffer=function(){
+   if(this.size>65*1024*1024)window.oversizeReads=(window.oversizeReads||0)+1;
+   return original.call(this);
+  };
+ });
+ const extra=path.join(out,'extra.pdf');
+ fs.closeSync(fs.openSync(extra,'w'));
+ fs.truncateSync(extra,70*MiB);
+ await page.locator('#files').setInputFiles(extra);
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Tổng dung lượng PDF vượt'));
+ fs.unlinkSync(extra);
+ assert.equal(await page.evaluate(()=>window.oversizeReads??0),0);
+ assert.equal(await page.locator('#grid .pm-card').count(),4);
+ assert.ok(await page.locator('#download-retry').isVisible(),'Previous download survives rejected add');
+ assert.deepEqual(errors,[]);
+ console.log('PASS: merged 31 MiB shared image once, exported 62 MiB ZIP, rejected oversized batch before reading');
+}
 async function run(){
  const live=process.env.PAGES_BASE_URL?.replace(/\/$/,'') || '';
  if(!live)await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const base=live || 'http://127.0.0.1:'+server.address().port+'/PDF-Editor1';
- const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ let browser;
  try{
+  browser=await chromium.launch({headless:true,executablePath:process.env.PDF_EDITOR_CHROMIUM,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({viewport:{width:1440,height:960},acceptDownloads:true});
   const errors=[];
+  page.on('crash',()=>errors.push('Chromium renderer crashed'));
   page.on('pageerror',e=>errors.push(e.message));
   page.on('response',r=>{if(r.status()>=400&&/\.m?js/.test(r.url()))errors.push('HTTP '+r.status()+' '+r.url())});
   await page.goto(base+'/pages.html');
   await page.waitForFunction(()=>window.PDFLib?.PDFDocument && window.pdfjsLib?.getDocument);
+  if(large){await verifyLarge(page,errors);return}
   const A=await fixture('ALPHA',3),B=await fixture('BRAVO',1);
   await page.locator('#files').setInputFiles([
    {name:'Alpha.pdf',mimeType:'application/pdf',buffer:A},
@@ -151,7 +229,7 @@ async function run(){
   console.log('PASS: unified PDF Editor page manager: no duplicate nav, canvas and uploads unobscured');
 
  }finally{
-  await browser.close();
+  if(browser)await browser.close();
   if(!live)await new Promise(resolve=>server.close(resolve));
  }
 }

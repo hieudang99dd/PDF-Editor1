@@ -57,6 +57,21 @@ test('pdf-lib page copier retains selectable text, page geometry, rotations and 
  const raw=Buffer.from(await result.save()).toString('latin1');
  assert.equal(result.getPage(3).getHeight(),400);
 });
+test('copied stream budget rejects a PDF before serializing an oversized export',async()=>{
+ const {assemblePages}=await core();
+ const doc=await PDFLib.PDFDocument.create();
+ const page=doc.addPage();
+ const image=doc.context.register(doc.context.stream(new Uint8Array(8192),{
+  Type:'XObject',Subtype:'Image',Width:128,Height:64,ColorSpace:'DeviceGray',BitsPerComponent:8
+ }));
+ page.node.newXObject('BudgetImage',image);
+ const bytes=await doc.save();
+ const source={file:new Blob([bytes]),pageCount:1};
+ const items=[{id:'p',kind:'pdf',index:0,source:0}];
+ await assert.rejects(assemblePages(items,[source],PDFLib,4096),/vượt giới hạn bộ nhớ/);
+ const output=await assemblePages(items,[source],PDFLib,16384);
+ assert.equal((await PDFLib.PDFDocument.load(output)).getPageCount(),1);
+});
 test('existing signing ByteRange blocks rewriting, even if caller ignores lock bit',async()=>{
  const {assemblePages,containsSignature}=await core();
  const d=await PDFLib.PDFDocument.create();d.addPage();
@@ -90,6 +105,6 @@ test('page manager does not require an Apply step to export',()=>{
  const script=fs.readFileSync(path.join(__dirname,'../pdf-pages.mjs'),'utf8');
  assert.match(html,/id="apply"[^>]*hidden/);
  assert.match(html,/id="export"[^>]*>[^<]*Xuất PDF/);
- assert.match(script,/const bytes=await assemblePages\(pages,sources,PDFLib\)/);
+ assert.match(script,/assemblePages\(pages,sources,PDFLib,byteBudget\)/);
  assert.doesNotMatch(script,/Nhấn Áp dụng & kiểm tra trước khi xuất PDF/);
 });

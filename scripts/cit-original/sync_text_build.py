@@ -65,12 +65,19 @@ def main(dist: pathlib.Path, root: pathlib.Path) -> None:
             continue
         rel = src.relative_to(dist)
         dest = root / "studio" / rel
+        # Existing compressed files are optional, and their bytes vary
+        # with the build environment. Preserve them and verify the plain asset.
+        if src.suffix == ".br":
+            continue
         if dest.exists() and digest(dest) != digest(src):
             raise SystemExit(f"Hashed vendor asset changed in place: {rel}")
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
         copied.append(str(rel).replace("\\", "/"))
+        sidecar = dest.with_name(dest.name + ".br")
+        if sidecar.is_file():
+            copied.append(sidecar.relative_to(root / "studio").as_posix())
     # The text dependency graph also references fonts/wasm on Studio root.
     # Do not overwrite any existing shared editor, worker, HTML or brand file.
     for src in sorted(dist.iterdir()):

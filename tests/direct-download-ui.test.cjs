@@ -20,13 +20,13 @@ test('Main editor uses a two-stage PDF export with no file-system access',()=>{
  assert.doesNotMatch(block,/\.click\(\)/);
  assert.match(block,/modalLink\.hidden = false/);
  assert.match(css,/#po-save-modal \[hidden\]/);
- assert.match(html,/organizer\.js\?v=20261106-save-click2/);
+ assert.match(html,/organizer\.js\?v=20261211-edit-fixes1/);
 });
 
 test('Page manager produces PDF/ZIP but requires explicit click on output link',()=>{
  const js=read('pdf-pages.mjs'),html=read('pages.html');
  assert.match(html,/id="download-retry"[^>]*download hidden/);
- assert.match(html,/pdf-pages\.mjs\?v=20261106-save-click1/);
+ assert.match(html,/pdf-pages\.mjs\?v=20261211-page-memory1/);
  const start=js.indexOf('function clearDownload(){');
  const end=js.indexOf('function fileName(',start);
  assert.ok(start>=0 && end>start);

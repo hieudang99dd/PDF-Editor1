@@ -76,44 +76,66 @@ export function validateManifest(items,sources){
  }
  return true;
 }
-export async function assemblePages(items,sources,PDFLib){
+export const MAX_MANAGED_PAGES=2000;
+export const MAX_SOURCE_FILES=128;
+export const MAX_SPLIT_PARTS=256;
+export const LIGHT_PREVIEW_BYTES=24*1024*1024;
+
+export function pageWorkspaceBudget(deviceMemory,touchFirst){
+ return (deviceMemory>0&&deviceMemory<=2?48:touchFirst?64:96)*1024*1024;
+}
+
+export function sourceBytes(source){
+ return source.file?source.file.arrayBuffer().then(buffer=>new Uint8Array(buffer)):source.bytes;
+}
+
+const outputLimitError=()=>Error('Kết quả vượt giới hạn bộ nhớ. Hãy xuất từng nhóm trang nhỏ hơn.');
+
+export async function assemblePages(items,sources,PDFLib,maxBytes=Infinity){
  if(!PDFLib?.PDFDocument)throw Error('Thư viện PDF chưa sẵn sàng.');
  validateManifest(items,sources);
- const needed=new Set(items.filter(p=>p.kind!=='blank').map(p=>p.source));
- for(const i of needed)if(sources[i].locked)
-  throw Error('PDF được bảo vệ hoặc có chữ ký số: không thể tổ chức rồi ghi lại tệp này. Hãy tải bản gốc.');
- const pdfDocs=new Map();
- for(const i of needed){
-  const src=sources[i];
-  const doc=await PDFLib.PDFDocument.load(src.bytes.slice(),{updateMetadata:false});
-  if(containsSignature(src.bytes,doc,PDFLib))throw Error('PDF có chữ ký số: không được thay đổi thứ tự trang.');
-  pdfDocs.set(i,doc);
+ const groups=new Map();
+ for(let position=0;position<items.length;position++){
+  const page=items[position];
+  if(page.kind==='blank')continue;
+  if(sources[page.source].locked)
+   throw Error('PDF được bảo vệ hoặc có chữ ký số: không thể tổ chức rồi ghi lại tệp này. Hãy tải bản gốc.');
+  if(!groups.has(page.source))groups.set(page.source,[]);
+  groups.get(page.source).push({page,position});
  }
  const merged=await PDFLib.PDFDocument.create();
- for(const p of items){
-  if(p.kind==='blank'){
-   const [w,h]=p.size||[595.28,841.89];
-   merged.addPage([w,h]);continue;
+ const outputPages=new Array(items.length);
+ // A single object copier per source shares fonts/images across copied pages.
+ // Parse each source only while it is being copied, including interleaved pages.
+ for(const [sourceIndex,entries] of groups){
+  const bytes=await sourceBytes(sources[sourceIndex]);
+  const doc=await PDFLib.PDFDocument.load(bytes,{updateMetadata:false});
+  if(containsSignature(bytes,doc,PDFLib))throw Error('PDF có chữ ký số: không được thay đổi thứ tự trang.');
+  const copies=await merged.copyPages(doc,entries.map(({page})=>page.index));
+  for(let i=0;i<entries.length;i++){
+   const {page,position}=entries[i],copy=copies[i];
+   const original=doc.getPage(page.index).getMediaBox(),box=copy.getMediaBox();
+   if(Math.abs(original.width-box.width)>.1||Math.abs(original.height-box.height)>.1)
+    throw Error('Khổ trang bị thay đổi trong quá trình xuất.');
+   const rotation=rotateDegrees(copy.getRotation().angle+(page.rotation||0));
+   if(rotation!==copy.getRotation().angle)copy.setRotation(PDFLib.degrees(rotation));
+   outputPages[position]=copy;
   }
-  const parent=pdfDocs.get(p.source);
-  const [copy]=await merged.copyPages(parent,[p.index]);
-  const delta=rotateDegrees(p.rotation||0);
-  if(delta){
-   const original=copy.getRotation().angle;
-   copy.setRotation(PDFLib.degrees(rotateDegrees(original+delta)));
-  }
-  merged.addPage(copy);
  }
- const bytes=new Uint8Array(await merged.save({useObjectStreams:true}));
- const inspected=await PDFLib.PDFDocument.load(bytes,{updateMetadata:false});
- if(inspected.getPageCount()!==items.length)throw Error('Số trang đầu ra không chính xác; đã chặn xuất.');
- for(let n=0;n<items.length;n++){
-  const p=items[n];if(p.kind==='blank')continue;
-  const original=pdfDocs.get(p.source).getPage(p.index);
-  const copy=inspected.getPage(n);
-  const sourceBox=original.getMediaBox(),newBox=copy.getMediaBox();
-  if(Math.abs(sourceBox.width-newBox.width)>.1||Math.abs(sourceBox.height-newBox.height)>.1)
-   throw Error('Khổ trang bị thay đổi trong quá trình xuất.');
+ for(let position=0;position<items.length;position++){
+  const page=items[position];
+  if(page.kind==='blank')merged.addPage(page.size||[595.28,841.89]);
+  else merged.addPage(outputPages[position]);
  }
+ if(merged.getPageCount()!==items.length)throw Error('Số trang đầu ra không chính xác; đã chặn xuất.');
+ // Catch document streams that already exceed the budget before serializing.
+ // Recheck the actual output, including PDF object headers and cross references.
+ let streamBytes=0;
+ for(const [,obj] of merged.context.enumerateIndirectObjects()){
+  if(obj instanceof PDFLib.PDFRawStream)streamBytes+=obj.getContentsSize();
+  if(streamBytes>maxBytes)throw outputLimitError();
+ }
+ const bytes=await merged.save({useObjectStreams:true});
+ if(bytes.byteLength>maxBytes)throw outputLimitError();
  return bytes;
 }
