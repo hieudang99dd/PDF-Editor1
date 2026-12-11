@@ -72,11 +72,14 @@ jobs:
           npm install --no-save playwright@1.57.0
           npx playwright install --with-deps chromium
       - name: Edit and export a real PDF through locally built text UI
-        run: node tests/studio-text-sync-browser.cjs
+        run: |
+          node tests/studio-text-sync-browser.cjs
+          node tests/studio-text-sync-browser.cjs --large
       - name: Independently validate native PDF text replacement
         run: |
           python3 -m pip install --user --break-system-packages 'pymupdf>=1.24,<2'
           python3 scripts/cit-original/verify_pdf.py test-results/cit-original/source.pdf test-results/cit-original/cit-edited.pdf
+          python3 scripts/cit-original/verify_pdf.py test-results/cit-large/source.pdf test-results/cit-large/cit-edited.pdf
       - name: Publish only if remote master is unchanged
         shell: bash
         run: |

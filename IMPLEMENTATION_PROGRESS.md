@@ -1,5 +1,12 @@
 # PDF HDV — Integration Progress
 
+## 2026-12-11: Giảm bộ nhớ khi sửa PDF lớn trong Studio
+
+- Từ 24 MiB, Studio mở bằng PDFium, bỏ bước kiểm tra mật khẩu phụ qua PDF.js và tắt ảnh thu nhỏ. Điều hướng trang vẫn hoạt động. Khi thay tệp, giải phóng tài liệu và ảnh đệm cũ trước khi đọc tệp mới.
+- Giới hạn canvas trang ở 4 triệu pixel trong chế độ tệp lớn. Giảm lịch sử native xuống 8 thao tác và bỏ bản sao PDF toàn phần cũ trước khi tạo bản kế tiếp. Giới hạn này ảnh hưởng tới phần xem và lịch sử, còn định dạng trang PDF đầu ra giữ nguyên.
+- Chặn tệp trước khi đọc khi vượt 96 MiB trên desktop, 64 MiB trên thiết bị cảm ứng hoặc 48 MiB nếu trình duyệt báo tối đa 2 GiB RAM. Người dùng có thể tách PDF theo khoảng trang, sau đó mở phần cần sửa. Đây là mức vận hành thận trọng vì mức sử dụng bộ nhớ còn phụ thuộc nội dung tệp và thiết bị.
+- Kiểm thử Chromium với PDF 31 MiB có trang A0 và ảnh 3300 × 3300 pixel, từ mở/chuyển trang/phóng to đến sửa chữ và xuất. PyMuPDF đọc lại chữ, hình học và ảnh các trang khác. Tệp 97 MiB bị từ chối trước khi đọc, kể cả khi đã có tài liệu mở.
+
 ## 2026-12-11: Sửa tính toàn vẹn tác vụ chỉnh sửa PDF
 
 - Engine dự phòng: xóa một run trong đoạn nhiều kiểu chữ giữ nguyên các run còn lại; đã đọc lại PDF bằng PDF.js để kiểm chứng.

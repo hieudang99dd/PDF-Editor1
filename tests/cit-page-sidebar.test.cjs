@@ -35,10 +35,11 @@ test('navigation commits edits through native engine and does not mutate PDF con
  assert.match(patch,/Math\.min\(152 \/ natural\.width, 198 \/ natural\.height, 0\.55\)/);
  assert.doesNotMatch(js,/deleteParagraph\(|commitParagraph\(|saveSpliced\(/);
 });
-test('247-page documents use lazy and bounded thumbnail work',()=>{
+test('large documents keep navigation and bound thumbnail work',()=>{
  assert.match(js,/MAX_PARALLEL = 2/);
  assert.match(js,/IntersectionObserver/);
  assert.match(js,/rootMargin:'240px 0px'/);
  assert.match(js,/generation\+\+/);
- assert.match(js,/Math\.min\(20000/);
+ assert.match(js,/Math\.min\(count, MAX_LISTED_PAGES\)/);
+ assert.match(js,/if \(!thumbnailsEnabled\) return/);
 });
