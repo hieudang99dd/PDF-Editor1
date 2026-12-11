@@ -158,7 +158,7 @@ export class NativeTextEditor {
                         paragraph=findParagraph(engine,engine.buildModelInRegion(Math.min(...xs),Math.min(...ys),Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys)),edit);
                     }
                     if(!paragraph) fail('Chưa xác định an toàn được cụm chữ gốc. Vùng này chưa được sửa; không dùng lớp che chữ thay thế.');
-                    if(!edit.newText) {
+                    if(!edit.newText && canonical(textOf(paragraph))===canonical(edit.originalText)) {
                         const deleted=engine.editStep('HDV delete original text',()=>engine.deleteParagraph(paragraph.id));
                         if(!deleted) fail('Không xóa được cụm chữ gốc.');
                         operations.push({pageIndex:page.pageIndex,id:edit.id,method:engine.lastSplicePlan()?.kind || 'native'});

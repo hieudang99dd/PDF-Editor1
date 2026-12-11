@@ -22,6 +22,58 @@ def replace_once(source: str, old: str, new: str, label: str) -> str:
 
 
 def patch_app(source: str) -> str:
+    source = replace_once(source,
+        "function openEditor(spec, caret) {\n  endEdit(true);",
+        "function openEditor(spec, caret) {\n  if (endEdit(true)?.ok === false) return;",
+        "preserve rejected draft when selecting another paragraph")
+    source = replace_once(source,
+        "  if (i < 0 || i >= eng.pageCount) return;\n  endEdit(true);\n  eng.generateContent();",
+        "  if (i < 0 || i >= eng.pageCount) return;\n  if (endEdit(true)?.ok === false) return false;\n  eng.generateContent();",
+        "block all page navigation on rejected draft")
+    source = replace_once(source,
+        "  $('fSize').value = (r.size || 12).toFixed(0);",
+        "  $('fSize').value = String(Number((r.size || 12).toFixed(3)));",
+        "show fractional font sizes without rounding to integer")
+    source = replace_once(source,
+        """  $('fSize').addEventListener('change', (e) =>
+    styleTargetRuns((s) => {
+      s.size = parseFloat(e.target.value);
+    })
+  );""",
+        """  $('fSize').addEventListener('change', (e) => {
+    const size = Number(e.target.value);
+    if (!Number.isFinite(size) || size < 1 || size > 400) {
+      toast('Cỡ chữ phải từ 1 đến 400 pt');
+      syncInspector();
+      return;
+    }
+    styleTargetRuns(s => { s.size = size; });
+  });""",
+        "reject invalid font size before native mutation")
+    source = replace_once(source,
+        "  ed.addEventListener('keydown', (e) => {",
+        "  ed.addEventListener('keydown', (e) => {\n    if (e.isComposing || e.keyCode === 229 || state.editing?.composing) return;",
+        "IME confirmation key must not insert paragraph breaks or cancel editing")
+    start = source.index('function runsDiffer(a, b) {')
+    end = source.index('function cascadeParagraphGrowth(', start)
+    source = source[:start] + pathlib.Path(__file__).with_name('text_runs.js').read_text(encoding='utf-8') + '\n' + source[end:]
+    source = replace_once(source,
+        "  const e = state.editing;\n  if (!e) return;\n  state.editing = null;",
+        "  const e = state.editing;\n  if (!e) return;\n  if (commit && e.composing) return;\n  state.editing = null;",
+        "preserve IME draft until composition ends")
+    source = replace_once(source,
+        "      if (runs.length && runsDiffer(runs, e.para.runs)) {",
+        """      if (!runs.length) {
+        snapshotEdit('delete text', e.para);
+        if (!P().deleteParagraph(e.para.id)) throw new Error('Không xóa được đoạn chữ gốc');
+        state.paragraphs = state.paragraphs.filter(p => p.id !== e.para.id);
+        state.selection = null;
+        state.dirty = true;
+        refreshAfterMutation();
+        return;
+      }
+      if (runsDiffer(runs, e.para.runs)) {""",
+        "clearing an existing paragraph deletes native text")
     source = replace_once(
         source, "function endEdit(commit) {", "function endEditOriginal(commit) {",
         "endEdit original entrypoint"
@@ -98,6 +150,7 @@ function endEdit(commit) {
     engine.commitParagraph = oldCommit;
     engine.addParagraph = oldAdd;
   }
+  if (!failed && state.editing === editing) return { ok: false, message: 'Hãy hoàn tất nhập dấu trước khi áp dụng' };
   if (!failed) return { ok: true, changed: attempted };
   // Restore the local history stack if the native commit was rejected.
   // This is a UI/history recovery, not a promise of WASM-level atomic rollback.

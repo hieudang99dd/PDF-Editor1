@@ -1,5 +1,20 @@
 # PDF HDV — Integration Progress
 
+## 2026-12-11: Sửa tính toàn vẹn tác vụ chỉnh sửa PDF
+
+- Engine dự phòng: xóa một run trong đoạn nhiều kiểu chữ giữ nguyên các run còn lại; đã đọc lại PDF bằng PDF.js để kiểm chứng.
+- Studio: xóa hết nội dung thực sự xóa paragraph native; Undo/Redo phục hồi được sau cả lần xuất PDF. Không thay bằng nền trắng hay ảnh raster.
+- Đối chiếu runs dùng hai con trỏ, O(n) thời gian và O(1) bộ nhớ phụ thay vì dựng object cho từng ký tự. Phân biệt thay đổi cỡ chữ lẻ, giữ dung sai 0.001 pt; inspector hiển thị tới ba chữ số thập phân. Chặn cỡ chữ không hữu hạn hoặc ngoài 1–400 pt.
+- Giữ draft khi đang nhập IME, chặn Enter kết thúc dấu thành xuống dòng và chặn chuyển trang/chọn đoạn mới nếu native commit bị từ chối.
+- Bridge chặn xuất lặp trong khi commit chưa hoàn tất kể cả khi DOM editor đã được gỡ; font chờ tối đa 15 giây, lỗi giữ draft để thử lại.
+- Xuất ở organizer lấy snapshot revision sau khi draft đã áp dụng; thay đổi thứ tự/góc xoay trong lúc đọc nguồn không làm lẫn trạng thái PDF đầu ra.
+- Worker dọn pending/timer khi postMessage ném lỗi; xử lý messageerror để không chờ treo. Cập nhật cache key client/worker/native cùng nhau.
+- Thay bộ test picker/folder cũ bằng kiểm thử hợp đồng tải qua link hiện tại; bổ sung kiểm thử PDF thật và chạy toàn suite trên PR. Browser workflow chạy đúng Studio hiện hành và đọc lại bằng PyMuPDF.
+- Build từ CIT commit ghim `3c9c138d980a417de7439f383f37882a1d730ab6`, sửa nguồn rồi Vite build; không sửa chunk minified thủ công, không nâng WASM thiếu kiểm chứng.
+- Kiểm chứng tại workspace: **272/272 Node tests**, không bỏ qua khi checkout nguồn upstream có mặt; TypeScript `tsc --noEmit`; 3 Python branding tests; kiểm tra đường dẫn và cú pháp; Chromium mở 4 trang, nhập/sửa chữ, IME Enter/chuyển trang, cỡ 13.2 pt, xóa/Undo/Redo và xuất PDF; PyMuPDF xác nhận chữ cũ bị thay và các trang khác giữ nguyên nội dung/kích thước.
+- Giới hạn: chưa kiểm chứng PDF thực của người dùng, mọi font Type3/subset, mọi PDF CAD/A0/A1, PDF/A/PDF/UA hoặc tài liệu ký số. Native editing không phải redaction bảo mật; không tuyên bố rollback WASM tuyệt đối khi engine đã ghi dở rồi ném lỗi. Chưa xác nhận triển khai Pages; bản sửa được đề nghị qua PR.
+
+
 ## 2026-10-15: CIT-PDF 1.0.0 → PDF HDV
 
 Nguồn: Cuongyd196/cit-pdf, tag 1.0.0, commit 3c9c138d980a417de7439f383f37882a1d730ab6. Repo đích: hieudang99dd/PDF-Editor-Hdv, nhánh master.

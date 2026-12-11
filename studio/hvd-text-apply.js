@@ -16,6 +16,7 @@
   let trackedFontKey = '';
   let fontInspectionPending = '';
   let fontStatusCache = '';
+  const composing = new WeakSet();
 
 
   function updateControls() {
@@ -166,12 +167,27 @@
     if (busy) return false;
     const editor = activeEditor();
     if (!editor) return true;
+    if (commit && composing.has(editor)) {
+      announce('Hãy hoàn tất nhập dấu trước khi áp dụng hoặc xuất PDF.', true);
+      return false;
+    }
     busy = true;
     updateControls();
     try {
       // Cancel must not block on remote font requests. Commit must allow
       // outstanding document fonts to become available before text serialization.
-      if (commit && document.fonts?.ready) await document.fonts.ready;
+      if (commit && document.fonts?.ready) {
+        let timer;
+        try {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error(
+                'Font chưa tải xong. Hãy thử lại hoặc nạp font từ máy.')), 15000);
+            })
+          ]);
+        } finally { clearTimeout(timer); }
+      }
       if (activeEditor() !== editor)
         throw new Error('Vùng nhập đã thay đổi; vui lòng thao tác lại');
       const api = await nativeApi();
@@ -353,7 +369,7 @@
       inspector.prepend(fontPanel);
     }
     // Suppress native blur auto-commit until the desired action is explicit.
-    for (const button of [apply, cancel]) {
+    for (const button of [apply, cancel, save]) {
       button.addEventListener('mousedown', event => event.preventDefault());
       button.addEventListener('pointerdown', event => {
         if (event.pointerType === 'mouse') event.preventDefault();
@@ -375,7 +391,7 @@
         replayingSave = false;
         return;
       }
-      if (!activeEditor()) return;
+      if (!activeEditor() && !busy) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       void finishEditing(true).then(ok => {
@@ -387,7 +403,8 @@
       });
     }, true);
     window.addEventListener('keydown', event => {
-      if (!activeEditor() || busy) return;
+      if (!activeEditor() && !busy) return;
+      if (event.isComposing || event.keyCode === 229 || composing.has(activeEditor())) return;
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (mod && (key === 'enter' || key === 's')) {
@@ -401,6 +418,14 @@
         event.stopImmediatePropagation();
         void finishEditing(false);
       }
+    }, true);
+    overlay.addEventListener('compositionstart', event => {
+      const editor = activeEditor();
+      if (editor && (event.target === editor || editor.contains(event.target))) composing.add(editor);
+    }, true);
+    overlay.addEventListener('compositionend', () => {
+      const editor = activeEditor();
+      if (editor) composing.delete(editor);
     }, true);
     new MutationObserver(scheduleSync).observe(overlay, { childList: true, subtree: true });
     // CIT syncInspector supplies native values for the specific text run;

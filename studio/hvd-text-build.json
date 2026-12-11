@@ -4,7 +4,7 @@
   "commit": "3c9c138d980a417de7439f383f37882a1d730ab6",
   "base": "/PDF-Editor1/studio/",
   "vendor_tags": [
-    "<script type=\"module\" crossorigin src=\"/PDF-Editor1/studio/assets/edit-pdf-text-DzdluTrx.js\"></script>",
+    "<script type=\"module\" crossorigin src=\"/PDF-Editor1/studio/assets/edit-pdf-text-Dy66D3Zj.js\"></script>",
     "<link rel=\"modulepreload\" crossorigin href=\"/PDF-Editor1/studio/assets/lucide-CgaZ7H1x.js\">",
     "<link rel=\"modulepreload\" crossorigin href=\"/PDF-Editor1/studio/assets/main-DUjC_bSF.js\">",
     "<link rel=\"modulepreload\" crossorigin href=\"/PDF-Editor1/studio/assets/mobileMenu-7j8PZpA7.js\">",
@@ -133,14 +133,9 @@
       "size": 793
     },
     {
-      "path": "assets/app-lCO5AlOd.js",
-      "sha256": "e1dca61d7c87e2c09cd518444d5b58706a494ecbbfa73634602cdc7852ce50a4",
-      "size": 178386
-    },
-    {
-      "path": "assets/app-lCO5AlOd.js.br",
-      "sha256": "36333bb556b6c6d5d05b6e894fec217266aaa941f505d6a9a3ff32c965b694ff",
-      "size": 48525
+      "path": "assets/app-lyBuqj2M.js",
+      "sha256": "c0ec806ecd2a4be6c34cede46fb6a95dd828087571cbc81cb37cd9806e92ab60",
+      "size": 178626
     },
     {
       "path": "assets/arc-Fvm2aaBG.js",
@@ -893,14 +888,9 @@
       "size": 6636
     },
     {
-      "path": "assets/edit-pdf-text-DzdluTrx.js",
-      "sha256": "686ead7d507707113e31bb4bbb9cfe1b708ee110c9f940946d76bed2a879bd36",
+      "path": "assets/edit-pdf-text-Dy66D3Zj.js",
+      "sha256": "35051a811c1754ce2cc8294c32368d96bb7bfe870411833bf94e7567cd6d793d",
       "size": 33196
-    },
-    {
-      "path": "assets/edit-pdf-text-DzdluTrx.js.br",
-      "sha256": "025f23d7cbb4834f9b518a2bed28ff77b429289c71ce6673e03c9543e2fb6499",
-      "size": 9774
     },
     {
       "path": "assets/editcore-Uyyxl379.wasm",

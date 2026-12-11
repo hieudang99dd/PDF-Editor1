@@ -65,6 +65,11 @@ def main(dist: pathlib.Path, root: pathlib.Path) -> None:
             continue
         rel = src.relative_to(dist)
         dest = root / "studio" / rel
+        # GitHub Pages serves the normal JS/CSS assets. Precompressed sidecars
+        # are optional: retain previously shipped files, but publish new text
+        # chunks in their reviewable UTF-8 form without new binary sidecars.
+        if src.suffix == ".br" and not dest.exists():
+            continue
         if dest.exists() and digest(dest) != digest(src):
             raise SystemExit(f"Hashed vendor asset changed in place: {rel}")
         if not dest.exists():

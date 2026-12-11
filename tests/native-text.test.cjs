@@ -111,7 +111,7 @@ test('wrong coordinates do not replace another occurrence of identical text',asy
     await assert.rejects(()=>editor.rewrite(bytes,[{pageIndex:0,edits:[edit]}]),/Chưa xác định an toàn/);
 });
 
-test('native rich same-line edit preserves neighboring font runs when safely localized',async()=>{
+for (const replacement of ['KM0+350', '']) test('native rich same-line replacement preserves neighbors: '+JSON.stringify(replacement),async()=>{
     const doc=await PDF.PDFDocument.create();
     doc.registerFontkit(fontkit);
     const font=await doc.embedFont(fs.readFileSync(path.resolve(__dirname,'../fonts/Tinos-Regular.ttf')));
@@ -132,11 +132,11 @@ test('native rich same-line edit preserves neighboring font runs when safely loc
     const selected=runs.find(r=>r.text.includes('KM0+250'));
     assert.ok(selected,'PDF.js must expose the selected styled text');
     const result=await editor.rewrite(bytes,[{pageIndex:0,
-        edits:[editFor(selected,'KM0+350')]}]);
+        edits:[editFor(selected,replacement)]}]);
     const items=await extract(result.bytes);
     const text=items.map(i=>i.str).join(' ');
     assert.ok(text.includes('TUYẾN ĐƯỜNG'),'neighbor text must remain untouched');
-    assert.ok(text.includes('KM0+350'),'new text must be present');
+    if (replacement) assert.ok(text.includes(replacement),'new text must be present');
     assert.ok(!text.includes('KM0+250'),'old text must be replaced, not painted over');
 });
 test('native editor rejects a PDF with a signature ByteRange before processing',async()=>{

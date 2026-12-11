@@ -70,15 +70,17 @@ function harness(result) {
   const window = {
     __HVD_CIT_TEXT_API: {
       async endEdit(commit) {
+        if (typeof result === 'function') return result(commit);
         if (result instanceof Error) throw result;
         if (result !== false && result?.ok !== false) editing = false;
         return typeof result === 'function' ? result(commit) : result;
       }
     },
-    addEventListener() {}
+    listeners: new Map(),
+    addEventListener(type, fn) { this.listeners.set(type, fn); }
   };
   const sandbox = {
-    document, window, console, URL,
+    document, window, console, URL, setTimeout, clearTimeout, WeakSet,
     location: { origin: 'https://example.test' },
     performance: { getEntriesByType() { return []; } },
     requestAnimationFrame(fn) { fn(); },
@@ -86,7 +88,7 @@ function harness(result) {
   };
   vm.runInNewContext(js, sandbox, { filename: 'hvd-text-apply.js' });
   document.ready();
-  return { byId, window, save, getVendorSaveCount: () => vendorSaveCount,
+  return { byId, window, save, editor, document, getVendorSaveCount: () => vendorSaveCount,
     setEditing: value => { editing = value; } };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -134,4 +136,40 @@ test('stalled PDF loading offers a non-blocking recovery action', () => {
   assert.match(js, /window\.location\.reload\(\)/);
   assert.match(js, /repair-editor\.html/);
   assert.match(css, /#loader-modal #hvd-load-recovery\[hidden\]/);
+});
+
+
+test('save stays blocked when native commit removes the editor before resolving', async () => {
+  let release;
+  const app = harness(() => new Promise(resolve => { release = resolve; }));
+  app.save.click();
+  await tick();
+  app.setEditing(false);
+  app.save.click();
+  const key = {key:'s',ctrlKey:true,preventDefault(){},stopImmediatePropagation(){}};
+  app.window.listeners.get('keydown')(key);
+  await tick();
+  assert.equal(app.getVendorSaveCount(),0,'No export while native commit is pending');
+  release({ok:true});
+  await tick();
+  assert.equal(app.getVendorSaveCount(),1);
+});
+
+test('Vietnamese composition blocks Apply until compositionend', async () => {
+  const app = harness({ok:true});
+  app.byId.get('overlay').listeners.get('compositionstart')({target:app.editor});
+  assert.equal(await app.window.__HVD_COMMIT_BEFORE_PAGE_NAV(),false);
+  assert.equal(app.window.__HVD_TEXT_LAST_RESULT,undefined);
+  app.byId.get('overlay').listeners.get('compositionend')();
+  assert.equal(await app.window.__HVD_COMMIT_BEFORE_PAGE_NAV(),true);
+  assert.equal(app.window.__HVD_TEXT_LAST_RESULT.committed,true);
+});
+
+test('font load rejection preserves draft and allows retry', async () => {
+  const app = harness({ok:true});
+  app.document.fonts.ready = Promise.reject(new Error('font decode failure'));
+  assert.equal(await app.window.__HVD_COMMIT_BEFORE_PAGE_NAV(),false);
+  assert.match(app.window.__HVD_TEXT_LAST_RESULT.error,/font decode/);
+  app.document.fonts.ready = Promise.resolve();
+  assert.equal(await app.window.__HVD_COMMIT_BEFORE_PAGE_NAV(),true);
 });

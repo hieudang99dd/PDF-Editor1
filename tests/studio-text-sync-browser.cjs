@@ -58,11 +58,13 @@ function server() {
 async function main() {
   const localServer = server();
   await new Promise(resolve => localServer.listen(0, '127.0.0.1', resolve));
-  const browser = await chromium.launch({
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']
-  });
+  let browser;
   const errors = [];
   try {
+    browser = await chromium.launch({
+      headless: true, ...(process.env.PDF_EDITOR_CHROMIUM ? {executablePath:process.env.PDF_EDITOR_CHROMIUM} : {}),
+      args: ['--no-sandbox', '--disable-dev-shm-usage']
+    });
     const page = await browser.newPage({
       viewport: { width: 1440, height: 920 }, acceptDownloads: true
     });
@@ -78,7 +80,7 @@ async function main() {
     for (const selector of ['#file-input', '#fFamily', '#fSize', '#fLine',
       '#fPara', '#save', '#inspector', '#hvd-brandbar'])
       assert.equal(await page.locator(selector).count(), 1, selector);
-    assert.match(await page.title(), /PDF Đạo Chích/);
+    assert.match(await page.title(), /Chỉnh sửa.*PDF/);
     await page.locator('#file-input').setInputFiles(await fixture());
     await page.waitForFunction(() => {
       const app = document.getElementById('text-editor-app');
@@ -155,6 +157,66 @@ async function main() {
     const confirmed = await page.evaluate(() => window.__HVD_TEXT_LAST_RESULT);
     assert.equal(confirmed.confirmed, true,
       'Source-level CIT session must explicitly confirm native commit');
+    // Native footer navigation must preserve a draft during IME composition.
+    const reopen = async () => {
+      await page.locator('#overlay .para-box:not(.block-box)').first().dispatchEvent('mousedown');
+      await editor.waitFor({state:'visible'});
+    };
+    await reopen();
+    await editor.dispatchEvent('compositionstart');
+    const draft = await editor.innerText();
+    await editor.dispatchEvent('keydown',{key:'Enter',isComposing:true,keyCode:229});
+    assert.equal(await editor.innerText(),draft,'IME Enter must not insert a line break');
+    await page.locator('#next').click();
+    assert.equal(await page.evaluate(() => window.__HVD_CIT_TEXT_API.getPageIndex()),0);
+    assert.equal(await editor.count(),1,'IME draft must survive native page navigation');
+    await editor.dispatchEvent('compositionend');
+    await page.locator('#hvd-cancel-now').click();
+    await editor.waitFor({state:'detached'});
+
+    // A change smaller than one point must survive native serialization.
+    await reopen();
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.locator('#fSize').fill('13.2');
+    await page.locator('#fSize').dispatchEvent('change');
+    await apply.click();
+    await editor.waitFor({state:'detached'});
+    const fractional = await page.evaluate(() => window.__HVD_CIT_TEXT_API.getFontInfo());
+    assert.ok(Math.abs(fractional.size-13.2)<0.01,JSON.stringify(fractional));
+    assert.equal(await page.locator('#fSize').inputValue(),'13.2');
+
+    // Clearing text deletes actual PDF content; Undo and Redo must restore it.
+    await reopen();
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    await apply.click();
+    await editor.waitFor({state:'detached'});
+    const exportTo = async name => {
+      const pending = page.waitForEvent('download',{timeout:30000});
+      await page.locator('#save').click();
+      const dest = path.join(out,name);
+      await (await pending).saveAs(dest);
+      return dest;
+    };
+    const PDFJS=require('../pdf.min.js');
+    PDFJS.GlobalWorkerOptions.workerSrc=path.join(root,'pdf.worker.min.js');
+    const readText=async file => {
+      const doc=await PDFJS.getDocument({data:new Uint8Array(fs.readFileSync(file)),verbosity:0}).promise;
+      try {return (await (await doc.getPage(1)).getTextContent()).items.map(i=>i.str).join(' ').replace(/\s+/g,' ');}
+      finally {await doc.destroy();}
+    };
+    const deletedText=await readText(await exportTo('deleted.pdf'));
+    assert.ok(!deletedText.includes('CIT NATIVE EDITED'),deletedText);
+    assert.ok(deletedText.includes('SECOND CAD LINE'),deletedText);
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.waitForFunction(() => document.querySelectorAll('#overlay .para-box:not(.block-box)').length>=2);
+    const undoText=await readText(await exportTo('undo.pdf'));
+    assert.ok(undoText.includes('CIT NATIVE EDITED'),undoText);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    assert.ok(!(await readText(await exportTo('redo.pdf'))).includes('CIT NATIVE EDITED'));
+    await page.keyboard.press('ControlOrMeta+z');
     await page.screenshot({ path: path.join(out, '02-applied.png'), fullPage: true });
     const downloading = page.waitForEvent('download', { timeout: 120000 });
     await page.locator('#save').click();
@@ -167,7 +229,7 @@ async function main() {
     // A true PDF-content comparison follows independently in verify_pdf.py.
     console.log('PASS: CIT/PDFium Apply confirmed; PDF exported:', file.length);
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     await new Promise(resolve => localServer.close(resolve));
   }
 }

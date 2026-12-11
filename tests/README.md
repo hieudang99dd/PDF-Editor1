@@ -6,30 +6,17 @@ Run from the repository root with Node.js 18 or newer:
 node --test tests/*.test.cjs
 ```
 
-No dependency install or build step is needed. The suite uses the repository's
-actual pdf-lib bundle to generate inputs and reopen output PDFs. It checks
-picker ordering, folder writes, duplicate filenames, cancellation, permission
-and disk errors, delayed Blob URL cleanup, filename validation, repeated saves,
-selected-page export, blank documents, multiple sources, and reordered duplicates.
-Native file pickers, write permissions, DOM elements and the download link are
-mocked; these checks do not verify the operating system's dialogs or browser UI.
+No dependency install is needed for the Node suite. It generates PDFs with the
+bundled pdf-lib and checks actual output bytes, page order, rotations, duplicates,
+selected-page exports, filename validation, draft commit failures and revision
+isolation during asynchronous export. Downloads use explicit user-clickable links;
+there are no native file or directory pickers. Generating a file keeps unsaved
+history available because a download link cannot prove a completed disk write.
 
-Before release on a local desktop browser, also check:
-
-1. Chrome/Edge over HTTPS or localhost: choose a folder, save, and open the PDF
-   from that folder. Repeat with the same name and verify the existing file stays
-   unchanged and a new version is created.
-2. Choose Save As, wait for its native dialog, then cancel: no download starts.
-   Retry, select a location and verify the saved PDF opens in another PDF viewer.
-3. Select browser download mode, with and without the browser's “ask where to
-   save” preference. Confirm the download completes and contains the changes.
-4. In a browser without File System Access, native modes and the folder button
-   should be disabled while browser download remains available.
-5. Check the save dialog at narrow screen widths. Verify home navigation,
-   search/filter/refresh, merge/range/rotate/delete/extract, upload/preview,
-   selection, reorder/duplicate/insert, undo/redo and reopening the editor.
-6. Recheck encrypted PDFs, digitally signed PDFs, bookmark preservation,
-   annotations, large scans and A0/A1 drawings with representative fixtures.
+The native WASM tests verify text replacement and partial-run deletion using
+PDF.js to read back the exported bytes. Studio source is rebuilt from the pinned
+upstream commit, never patched in its minified bundle. Browser tests require
+Playwright and Chromium; PDF_EDITOR_CHROMIUM can select an installed executable.
 
 ## Layout-preserving text changes (2026-10-15)
 
@@ -53,8 +40,7 @@ passed in Chromium 133.0.6943.0. Poppler independently rendered an exported PDF;
 pixel comparison found no changes outside the edited cell, including table rules.
 Native operating-system file pickers and permissions remain manual checks.
 
-Known limits: replacement is still an opaque overlay, so original PDF text remains
-underneath and this feature is not redaction. Original fonts are reused only when
+Known limits: native text editing is not secure redaction; historical objects may remain in the PDF. Original fonts are reused only when
 usable Unicode glyphs are available; otherwise the UI names the fallback (Tinos
 or Noto Sans). Complex image backgrounds, vertical/Type 3/skewed text and detected
 vector overlaps are conservatively blocked. Table detection supports closed,

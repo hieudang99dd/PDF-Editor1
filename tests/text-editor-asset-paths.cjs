@@ -13,7 +13,7 @@ for (const id of ['text-editor-app', 'overlay', 'inspector', 'fFamily',
   'fSize', 'fLine', 'fPara', 'save', 'undo', 'redo']) {
   assert.ok(html.includes('id="' + id + '"'), 'Missing approved editor control: ' + id);
 }
-for (const marker of ['hvd-text-apply.css?v=', 'hvd-text-apply.js?v=20261016-stallfix1',
+for (const marker of ['hvd-text-apply.css?v=', 'hvd-text-apply.js?v=20261211-transactions1',
   'hvd-brand.css', 'hvd-editor-recovery', 'href="./repair-editor.html"']) {
   assert.ok(html.includes(marker), 'Missing HVD text editor UI: ' + marker);
 }

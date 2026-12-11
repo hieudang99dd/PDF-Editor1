@@ -2262,7 +2262,7 @@ class PDFOrganizer {
 
     async getNativeTextClient() {
         if(!this.nativeTextClient) {
-            if(!this._nativeClientPromise) this._nativeClientPromise=import('./pdf-native-client.mjs?v=44')
+            if(!this._nativeClientPromise) this._nativeClientPromise=import('./pdf-native-client.mjs?v=45')
                 .then(({NativeTextClient})=>{
                     if(this.abort.signal.aborted) throw new Error('Phiên sửa chữ đã đóng.');
                     return this.nativeTextClient=new NativeTextClient();
@@ -2793,8 +2793,8 @@ class PDFOrganizer {
     async executeSave() {
         if (this.isSaving) return;
         const exportSelected = this.exportSelectedMode;
-        const targetPages = exportSelected ? this.pages.filter(p => p.selected) : this.pages;
-        if (targetPages.length === 0) return;
+        if (!(exportSelected ? this.pages.some(p => p.selected) : this.pages.length)) return;
+        let targetPages;
 
         this.isSaving = true;
         const saveButton = document.getElementById('po-save-confirm');
@@ -2807,6 +2807,11 @@ class PDFOrganizer {
             if(this.activeEditDiv && !await this.commitEdit(this.activeEditDiv)) throw new Error('Vùng chữ đang sửa chưa hợp lệ. Hãy sửa nội dung hoặc bấm Hủy trong thanh sửa chữ.');
             if(this.pendingTextCommit && !await this.pendingTextCommit) throw new Error('Chưa áp dụng được thay đổi chữ.');
             historyAtSave=this.historyIndex;
+            // Freeze the exact revision being exported after the pending draft commits.
+            // UI actions during asynchronous font/native work must not mutate this output.
+            targetPages=JSON.parse(JSON.stringify(exportSelected
+                ? this.pages.filter(p=>p.selected) : this.pages));
+            if (!targetPages.length) return;
 
             const hasEncrypted = targetPages.some(p => p.type === 'pdf' && this.encrypted[p.fileIndex]);
             if (hasEncrypted && !confirm('Tài liệu có chứa trang từ tệp được bảo vệ quyền. Các trang này sẽ được lưu dưới dạng ảnh (không thể chọn chữ). Tiếp tục?')) return;
