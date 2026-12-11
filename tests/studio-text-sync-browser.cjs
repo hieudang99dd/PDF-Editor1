@@ -34,7 +34,16 @@ async function fixture() {
     next.drawText('OTHER PAGE CONTENT '+i,{x:80,y:590,size:12,font:f});
     if (large && i === 3) {
       const side = 3300;
-      const image = doc.context.stream(new Uint8Array(side * side * 3).fill(180), {
+      // Deterministic high-entropy RGB data keeps the exported PDF large too.
+      const rgb = new Uint8Array(side * side * 3);
+      let seed = 0x12345678;
+      for (let i = 0; i < rgb.length; i++) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        rgb[i] = seed;
+      }
+      const image = doc.context.stream(rgb, {
         Type:'XObject', Subtype:'Image', Width:side, Height:side,
         ColorSpace:'DeviceRGB', BitsPerComponent:8
       });
@@ -217,7 +226,10 @@ async function main() {
     if (large) {
       const downloading = page.waitForEvent('download', {timeout:60000});
       await page.locator('#save').click();
-      await (await downloading).saveAs(path.join(out, 'cit-edited.pdf'));
+      const exported = path.join(out, 'cit-edited.pdf');
+      await (await downloading).saveAs(exported);
+      assert.ok(fs.statSync(exported).size >= 24 * 1024 * 1024,
+        'Fixture must exercise large buffers in both the open and export paths');
       assert.deepEqual(errors, []);
       console.log('PASS: 31 MiB PDF opened, navigated, zoomed, edited and exported; 97 MiB refused before reading.');
       return;
