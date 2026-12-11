@@ -11,6 +11,7 @@
 - Worker dọn pending/timer khi postMessage ném lỗi; xử lý messageerror để không chờ treo. Cập nhật cache key client/worker/native cùng nhau.
 - Thay bộ test picker/folder cũ bằng kiểm thử hợp đồng tải qua link hiện tại; bổ sung kiểm thử PDF thật và chạy toàn suite trên PR. Browser workflow chạy đúng Studio hiện hành và đọc lại bằng PyMuPDF.
 - Build từ CIT commit ghim `3c9c138d980a417de7439f383f37882a1d730ab6`, sửa nguồn rồi Vite build; không sửa chunk minified thủ công, không nâng WASM thiếu kiểm chứng.
+- GitHub PR kiểm tra Node đạt; browser jobs ban đầu bị lỗi cài đặt do ubuntu-latest đã chuyển sang 26.04, không được Playwright 1.57 hỗ trợ. Ghim ba workflow Studio/UX/source-build về Ubuntu 24.04 để môi trường tái lập được.
 - Kiểm chứng tại workspace: **272/272 Node tests**, không bỏ qua khi checkout nguồn upstream có mặt; TypeScript `tsc --noEmit`; 3 Python branding tests; kiểm tra đường dẫn và cú pháp; Chromium mở 4 trang, nhập/sửa chữ, IME Enter/chuyển trang, cỡ 13.2 pt, xóa/Undo/Redo và xuất PDF; PyMuPDF xác nhận chữ cũ bị thay và các trang khác giữ nguyên nội dung/kích thước.
 - Giới hạn: chưa kiểm chứng PDF thực của người dùng, mọi font Type3/subset, mọi PDF CAD/A0/A1, PDF/A/PDF/UA hoặc tài liệu ký số. Native editing không phải redaction bảo mật; không tuyên bố rollback WASM tuyệt đối khi engine đã ghi dở rồi ném lỗi. Chưa xác nhận triển khai Pages; bản sửa được đề nghị qua PR.
 
